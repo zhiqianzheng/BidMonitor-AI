@@ -1,0 +1,7 @@
+{
+  "tests": 71,
+  "passed": true,
+  "source": "local git archive HEAD",
+  "verifier_tracked": true,
+  "source_commit": "9caff6cc30890cc66f3192fa486474fb578ade8b"
+}
