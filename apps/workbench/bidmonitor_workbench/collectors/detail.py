@@ -9,6 +9,7 @@ from datetime import datetime
 from urllib.parse import urljoin, urlsplit, parse_qs, urlencode
 
 import requests
+from .transport import public_session, is_public_address
 from bs4 import BeautifulSoup, NavigableString, Tag, Comment, Doctype, Declaration, ProcessingInstruction
 
 _browser_lock = threading.Lock()
@@ -19,8 +20,11 @@ def public_url(url):
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("来源链接必须是公开的 HTTP/HTTPS 网页")
+    from ..source_policy import excluded_aggregator_url
+    if excluded_aggregator_url(url):
+        raise ValueError('已排除第三方标讯聚合网站')
     for addr in socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM):
-        if not ipaddress.ip_address(addr[4][0]).is_global:
+        if not is_public_address(addr[4][0]):
             raise ValueError("不能采集本机或内网地址")
     return url
 
@@ -50,7 +54,7 @@ def browser_page(url):
 def fetch_page(url, *, session=None, data=None):
     current = public_url(url)
     try:
-        with (nullcontext(session) if session is not None else requests.Session()) as session:
+        with (nullcontext(session) if session is not None else public_session()) as session:
             for _ in range(5):
                 request = session.get if data is None else session.post
                 options = {} if data is None else {'data': data}

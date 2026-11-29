@@ -1,0 +1,7 @@
+# Replace this host with your DNS name. The gateway's PUBLIC_ORIGIN must match.
+bids.example.com {
+    request_body {
+        max_size 2100000
+    }
+    reverse_proxy 127.0.0.1:18768
+}

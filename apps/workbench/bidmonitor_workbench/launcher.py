@@ -2,6 +2,8 @@
 import argparse
 import json
 import logging
+import os
+from logging.handlers import RotatingFileHandler
 import sys
 import threading
 import urllib.request
@@ -10,6 +12,7 @@ from .paths import runtime_home
 
 
 def main():
+    os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--port", type=int, default=8765)
@@ -26,8 +29,8 @@ def main():
         pass
     log_directory = runtime_home() / "data"
     log_directory.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(filename=log_directory / "workbench.log", level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8")
+    logging.basicConfig(handlers=[RotatingFileHandler(log_directory / 'workbench.log',maxBytes=10*1024*1024,backupCount=5,encoding='utf-8'),logging.StreamHandler()],level=logging.INFO,
+                        format='%(asctime)s %(levelname)s %(name)s %(message)s')
     if not args.no_browser:
         def open_when_ready():
             for _ in range(60):

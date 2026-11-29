@@ -66,7 +66,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_export_and_disabled_detail_endpoint(self):
         with tempfile.TemporaryDirectory() as folder:
-            app = create_app(Path(folder)/'test.db')
+            app = create_app(Path(folder)/'test.db', security=False)
             with TestClient(app) as client:
                 response = client.post('/api/projects', json=dict(title='设备采购公告', url='https://example.com/1', published_at='2026-11-16'))
                 self.assertEqual(response.status_code, 201, response.text)

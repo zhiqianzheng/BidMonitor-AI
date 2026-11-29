@@ -1,0 +1,38 @@
+import unittest
+import httpx
+from starlette.testclient import TestClient
+from apps.workbench.bidmonitor_workbench.gateway import create_gateway
+
+class GatewayTests(unittest.TestCase):
+    def client(self,handler):
+        return TestClient(create_gateway('https://demo.example',transport=httpx.MockTransport(handler)),base_url='https://demo.example')
+
+    def test_origin_host_and_cookie_roundtrip(self):
+        captured=[]
+        def handler(request):
+            captured.append(request)
+            return httpx.Response(200,json={'ok':True},headers={'Set-Cookie':'bidmonitor_session=secret; Secure; HttpOnly; SameSite=Strict'})
+        with self.client(handler) as client:
+            result=client.post('/api/auth/login',json={},headers={'Origin':'https://demo.example','X-CSRF-Token':'csrf'})
+            self.assertEqual(result.status_code,200)
+            self.assertIn('httponly',result.headers['set-cookie'].lower())
+            self.assertEqual(captured[0].headers['origin'],'http://127.0.0.1:8765')
+            self.assertEqual(captured[0].headers['x-csrf-token'],'csrf')
+            self.assertEqual(client.get('/api/projects',headers={'Host':'evil.example'}).status_code,400)
+            self.assertEqual(client.post('/api/projects',headers={'Origin':'https://evil.example'}).status_code,403)
+            self.assertEqual(len(captured),1)
+
+    def test_no_proxy_escape_and_body_limit(self):
+        urls=[]
+        def handler(request):
+            urls.append(str(request.url));return httpx.Response(200,text='ok')
+        with self.client(handler) as client:
+            self.assertEqual(client.get('/%2f%2fevil.example/x').status_code,400)
+            self.assertEqual(client.post('/api/auth/login',content=b'x'*2_100_001).status_code,413)
+            result=client.get('/api/projects?q=%23x')
+            self.assertEqual(result.status_code,200)
+            self.assertTrue(urls[0].startswith('http://127.0.0.1:8765/'))
+
+    def test_upstream_failure_becomes_502(self):
+        def handler(request):raise httpx.ConnectError('offline')
+        with self.client(handler) as client:self.assertEqual(client.get('/').status_code,502)

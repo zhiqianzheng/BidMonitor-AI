@@ -100,7 +100,8 @@ def catalogue():
     from .sectors import source_sectors
     for source in rows:
         source["sectors"] = source_sectors(source)
-    return rows
+    from ..source_policy import excluded_aggregator_source
+    return [source for source in rows if not excluded_aggregator_source(source)]
 
 
 # Platform IDs published by https://www.ggzy.gov.cn/data/platform.js.

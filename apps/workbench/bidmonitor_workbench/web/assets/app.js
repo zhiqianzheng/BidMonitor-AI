@@ -6,18 +6,30 @@ const safeURL = value => { try { const u = new URL(value); return ['https:', 'ht
 const prettyTime = value => value ? new Date(value).toLocaleString('zh-CN', {hour12:false}) : '未设置';
 const state = {meta:null, page:'search', offset:0, total:0, project:null, tab:'article', searchSeq:0, detailSeq:0, leadSeq:0, running:false};
 const selectedNoticeTypes = new Set();
-let toastTimer;
+let toastTimer, currentAccount=null, csrfToken='', catalogueLoadedAt=0, sourceDetailsLoading=false;
+const sourceDetails=new Map();
 function toast(message, error = false) {
   const el = $('#toast'); el.textContent = message; el.classList.toggle('error', error); el.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.hidden = true, error ? 8000 : 4000);
 }
 async function api(path, method = 'GET', body) {
-  const response = await fetch(path, {method, headers:body === undefined ? {} : {'Content-Type':'application/json'}, body:body === undefined ? undefined : JSON.stringify(body)});
+  let response;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      response = await fetch(path, {method, signal:AbortSignal.timeout(30000), headers:{...(body === undefined ? {} : {'Content-Type':'application/json'}), ...(method !== 'GET' ? {'X-CSRF-Token':csrfToken} : {})}, body:body === undefined ? undefined : JSON.stringify(body)});
+      break;
+    } catch (error) {
+      if (method !== 'GET' || attempt >= 1) throw new Error('连接暂时中断，请稍后重试');
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  }
+  if (response.status === 401) { location.replace('/login'); throw new Error('登录已过期'); }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = Array.isArray(data.detail) ? data.detail.map(e => `${e.loc.at(-1)}：${e.msg}`).join('；') : data.detail;
     const error = new Error(message || `请求失败（${response.status}），请检查服务后重试`); error.status = response.status; throw error;
   }
+  if (method !== 'GET' && path.startsWith('/api/sources') && response.ok) { catalogueLoadedAt=0; sourceDetails.clear(); await loadCatalogue(true); }
   return data;
 }
 async function busy(button, action) {
@@ -112,8 +124,11 @@ $('#noticeType').addEventListener('keydown', e => {
   if (e.key === 'Escape') { $('#noticeType').open = false; $('#noticeType summary').focus(); }
 });
 
+let lastMetaRefresh = 0;
 async function refreshMeta() {
-  const meta = await api('/api/meta');
+  const meta = await api('/api/meta?compact=true&include_sources=false');
+  meta.source_configs = state.meta?.source_configs || [];
+  lastMetaRefresh = Date.now();
   const unchanged = JSON.stringify(meta) === JSON.stringify(state.meta);
   state.meta = meta; state.running = meta.collection.running;
   if (unchanged) return meta;
@@ -137,10 +152,11 @@ async function refreshMeta() {
   for (const id of ['collectButton','settingsCollect']) { const el = $('#' + id); el.disabled = meta.collection.running; el.textContent = meta.collection.running ? '正在采集…' : id === 'collectButton' ? '↻ 采集最新公告' : '开始采集'; }
   $('#stopCollect').disabled = !meta.collection.running;
   $('#runList').innerHTML = meta.runs.length ? meta.runs.map(r => `<div class="run-row">${tag({success:'采集完成',error:'采集失败',stopped:'已停止',empty:'窗口内无公告',partial:'部分失败',needs_adapter:'待适配',blocked:'访问受限',interrupted:'上次中断'}[r.status] || r.status, r.status === 'success' ? 'green' : 'orange')}<div>${esc(r.source)}<small>${esc(r.message)}</small></div><span class="muted">${esc(prettyTime(r.created_at))}</span></div>`).join('') : '<div class="notice">暂无采集记录。点击“开始采集”读取来源的当前公开公告。</div>';
-  renderSources();
+  if (state.page === 'settings') renderSources();
   renderSchedule();
   updateSourceOptions();
   renderStages();
+  applyPermissions();
   return meta;
 }
 function searchParams(paging = true) {
@@ -196,6 +212,7 @@ async function route() {
   $('#breadcrumb').textContent = {search:'标讯搜索',leads:'线索跟进',settings:'数据与成员'}[state.page];
   if (state.page === 'search') await search();
   if (state.page === 'leads') await loadLeads();
+  if (state.page === 'settings' && state.meta) { await loadCatalogue(true); renderSources(); await loadAccounts(); }
 }
 function navigateProject(key, tab = 'article') { state.tab = tab; if (location.hash === '#project/'+key) openProject(key); else location.hash = 'project/'+key; }
 async function openProject(key) {
@@ -210,8 +227,10 @@ function renderDetail() {
   const p = state.project, lead = p.lead, url = safeURL(p.url);
   const ownerOptions = [''].concat(state.meta?.members || []).map(m => `<option value="${esc(m)}" ${lead?.owner === m ? 'selected' : ''}>${esc(m || '待分配')}</option>`).join('');
   $('#detailBody').innerHTML = `<div class="detail-head"><div class="card-top">${typeTag(p.notice_type)}${lead ? tag(lead.stage,'green') : tag('尚未加入线索池')}</div><h2>${esc(p.title)}</h2><div class="project-meta"><span>来源 <b>${esc(p.source || '待补全')}</b></span><span>发布 <b>${esc(p.published_at || '日期待补全')}</b></span></div><div class="detail-actions">${url ? `<a class="button" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看原始公告 ↗</a>` : ''}${lead ? '<button class="button primary" data-tab="follow">进入线索跟进 →</button>' : `<button class="button primary" data-convert="${esc(p.id)}">＋ 加入线索池</button>`}</div></div><div class="detail-tabs"><button data-tab="article" class="${state.tab === 'article' ? 'active' : ''}">公告信息</button><button data-tab="follow" class="${state.tab === 'follow' ? 'active' : ''}">线索跟进${lead ? ' · '+p.notes.filter(n => n.kind === 'note').length : ''}</button></div><section id="detail-article" class="detail-section ${state.tab === 'article' ? 'active' : ''}"><div class="detail-note">仅收录标题、原始链接和公告发布时间。详细信息请访问原始公告。</div>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(p.url)}</a>` : '<p>未填写原始链接</p>'}</section><section id="detail-follow" class="detail-section ${state.tab === 'follow' ? 'active' : ''}">${lead ? `<form id="leadForm"><div class="form-grid"><label>负责人<select name="owner">${ownerOptions}</select></label><label>跟进阶段<select name="stage">${state.meta.stage_options.map(s => `<option ${s === lead.stage ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label><label>优先级<select name="priority">${['普通','重要','紧急'].map(s => `<option ${s === lead.priority ? 'selected' : ''}>${s}</option>`).join('')}</select></label><label>下次跟进（本机时间）<input name="next_followup" type="datetime-local" value="${esc(lead.next_followup)}"></label><label>业务联系人<input name="contact_name" maxlength="100" value="${esc(lead.contact_name)}" placeholder="例如：采购项目负责人"></label><label>联系方式<input name="contact_info" maxlength="300" value="${esc(lead.contact_info)}" placeholder="电话、邮箱或其他联系方式"></label></div><div class="form-footer"><span class="muted">负责人可在“数据与成员”中添加。</span><button type="submit" class="button primary">保存跟进信息</button></div></form><div class="notes"><h3>跟进记录</h3><form class="note-form" id="noteForm"><textarea name="body" required maxlength="10000" placeholder="记录沟通结果、客户需求，以及下一步计划…" aria-label="跟进记录内容"></textarea><button class="button" type="submit">＋ 添加记录</button></form><div class="timeline">${p.notes.map(n => `<div class="timeline-item ${n.kind === 'system' ? 'system' : ''}"><small>${esc(prettyTime(n.created_at))} · ${n.kind === 'system' ? '状态记录' : '沟通记录'}</small><p>${esc(n.body)}</p></div>`).join('')}</div></div>` : empty('将项目加入线索池，开始跟进', '分配负责人、安排下次跟进，并记录每次沟通。', `<button class="button primary" data-convert="${esc(p.id)}">＋ 加入线索池</button>`)}</section>`;
+  applyPermissions();
   if (p.collected_sources?.length > 1) $('.detail-head').insertAdjacentHTML('beforeend', `<p class="muted">收录频道：${p.collected_sources.map(esc).join(' · ')}（相同原文已合并）</p>`);
   $('.detail-actions').insertAdjacentHTML('beforeend', '<button class="button" id="editProject">补充 / 编辑信息</button>');
+  applyPermissions();
 }
 function chooseTab(tab) { state.tab = tab; $$('.detail-tabs button').forEach(b => b.classList.toggle('active',b.dataset.tab === tab)); $$('.detail-section').forEach(s => s.classList.toggle('active',s.id === 'detail-'+tab)); }
 async function refreshLists() { await refreshMeta(); if (state.page === 'leads') await loadLeads(); else if (state.page === 'search') await search(); }
@@ -305,14 +324,38 @@ $('#projectForm').addEventListener('submit', e => { e.preventDefault(); const fo
 function closeDetail() { state.detailSeq++; if ($('#detailDialog').open) $('#detailDialog').close(); location.hash = state.page; }
 $('#closeDetail').addEventListener('click',closeDetail);
 $('#detailDialog').addEventListener('cancel', e => { e.preventDefault(); closeDetail(); });
-$('#copyProjectLink').addEventListener('click', e => busy(e.currentTarget,async () => { await navigator.clipboard.writeText(location.href); toast('工作台链接已复制，仅在本机可打开'); }));
+$('#copyProjectLink').addEventListener('click', e => busy(e.currentTarget,async () => { await navigator.clipboard.writeText(location.href); toast('工作台链接已复制'); }));
 window.addEventListener('hashchange',route);
 async function poll() {
-  try { const wasRunning = state.running; await refreshMeta(); if (wasRunning && !state.running) { await refreshLists(); toast(state.meta.collection.message, state.meta.collection.failures > 0); } }
-  catch { /* Keep editable forms intact during a temporary service outage. */ }
+  try {
+    const wasRunning = state.running;
+    if (!state.meta || Date.now() - lastMetaRefresh > 60000) {
+      await refreshMeta();
+    } else {
+      const status = await api('/api/collection/status');
+      Object.assign(state.meta, status);
+      state.running = status.collection.running;
+      $('#collectionStatus').textContent = status.collection.message;
+      for (const id of ['collectButton','settingsCollect']) $('#'+id).disabled = state.running;
+      $('#collectButton').textContent = state.running ? '正在采集…' : '↻ 采集最新公告';
+      $('#stopCollect').disabled = !state.running;
+      renderSchedule();
+      applyPermissions();
+    }
+    if (wasRunning && !state.running) { await refreshLists(); toast(state.meta.collection.message, state.meta.collection.failures > 0); }
+  } catch { /* Retry on the next poll without clearing results or forms. */ }
   finally { setTimeout(poll,5000); }
 }
-(async () => { try { await refreshMeta(); await route(); } catch (error) { toast(error.message,true); $('#projectResults').innerHTML = '<div class="error-box">服务连接失败，请重新打开工作台。</div>'; } setTimeout(poll,5000); })();
+(async () => {
+  try {
+    const identity=await api('/api/auth/me'); currentAccount=identity.user; csrfToken=identity.csrf;
+    document.body.dataset.role=currentAccount.role;
+    if ($('#accountName')) $('#accountName').textContent=currentAccount.username;
+    await refreshMeta(); await route();
+    if (state.page !== 'settings') loadCatalogue(false).catch(() => {});
+  } catch (error) { toast(error.message,true); $('#projectResults').innerHTML = '<div class="error-box">连接失败，请刷新重试。</div>'; }
+  setTimeout(poll,5000);
+})();
 
 let sourceLimit = 50, scheduleDirty = false, scheduleInitialized = false;
 const sourceLabels = {pending:'尚未验证',running:'正在采集',success:'采集成功',partial:'部分失败',empty:'窗口内无公告',blocked:'访问受限',needs_adapter:'待适配',error:'采集失败',stopped:'已停止',interrupted:'上次中断'};
@@ -320,11 +363,12 @@ function renderSchedule() {
   const c = state.meta.collection, s = state.meta.schedule;
   if (!scheduleInitialized || !scheduleDirty) {
     $('#scheduleEnabled').checked = s.enabled;
+    $('#scheduleContinuous').checked = !!s.continuous;
     $('#scheduleInterval').value = s.interval_minutes;
     $('#schedulePages').value = s.pages_per_source;
     scheduleInitialized = true;
   }
-  $('#scheduleStatus').textContent = s.enabled ? `自动更新已启用 · 每 ${s.interval_minutes} 分钟 · ${c.running ? '本轮结束后安排下次更新' : '下次：'+prettyTime(s.next_run)}。服务需保持运行。` : '自动更新已暂停，可随时手动采集。';
+  $('#scheduleStatus').textContent = s.enabled && s.continuous ? `连续采集已启用 · ${c.running ? '正在采集，本轮结束立即继续' : '正在等待可采集来源，自动重试'} · 保留来源冷却。服务需保持运行。` : s.enabled ? `自动更新已启用 · 每 ${s.interval_minutes} 分钟 · ${c.running ? '本轮结束后安排下次更新' : '下次：'+prettyTime(s.next_run)}。服务需保持运行。` : '自动更新已暂停，可随时手动采集。';
   $('#collectionProgress').max = Math.max(1,c.total); $('#collectionProgress').value = c.completed;
 }
 function filteredSources() {
@@ -359,15 +403,64 @@ function renderSources() {
   $('#provincialCollect').disabled = state.running || !enabled.some(s => s.channel === '省站直采');
   $('#sourceCount').textContent = `匹配 ${rows.length} 个来源 · 显示 ${Math.min(sourceLimit,rows.length)} 个`;
   $('#moreSources').hidden = sourceLimit >= rows.length;
-  $('#sourceList').innerHTML = rows.length ? rows.slice(0,sourceLimit).map(s => `<article class="source-row"><div class="source-main"><div class="source-heading"><h3>${esc(s.name)}</h3>${tag(sourceLabels[s.status] || s.status, ['success','empty'].includes(s.status) ? 'green' : problems(s) ? 'orange' : '')}</div><div class="source-meta">${esc(s.province)} · ${esc(s.kind)} · ${esc(s.channel)} · ${esc((s.sectors || []).join(' / '))} · 已收录 ${s.stored_count} 条</div><p>${esc(s.scope)}</p>${s.coverage ? tag(({backfill:'有待续采的历史页',limited:'覆盖有限，请结合原站核对',window:'已检查查询窗口'})[s.coverage] || s.coverage, s.coverage === 'window' ? '' : 'orange') : ''}<div class="source-message">${esc(s.message || '尚未执行采集，不能确认可用')}</div><small>最近尝试：${esc(prettyTime(s.last_attempt))}　最近有数据：${esc(prettyTime(s.last_success))}${s.retry_at ? '　自动重试不早于：'+esc(prettyTime(s.retry_at)) : ''}</small><div class="source-links"><a href="${esc(safeURL(s.url))}" target="_blank" rel="noopener noreferrer">平台原站 ↗</a>${s.evidence_url ? `<a href="${esc(safeURL(s.evidence_url))}" target="_blank" rel="noopener noreferrer">目录依据 ↗</a>` : ''}${s.feed_url ? `<a href="${esc(safeURL(s.feed_url))}" target="_blank" rel="noopener noreferrer">汇聚入口 ↗</a>` : ''}</div></div><div class="source-actions"><button class="button" data-source-toggle="${esc(s.id)}" data-enabled="${s.enabled}">${s.enabled ? '停用来源' : '启用来源'}</button><button class="button" data-source-collect="${esc(s.id)}" ${state.running ? 'disabled' : ''}>单独采集</button></div></article>`).join('') : empty('没有匹配的数据源','调整名称、地区或状态筛选。');
+  $('#sourceList').innerHTML = rows.length ? rows.slice(0,sourceLimit).map(s => ({...s,...(sourceDetails.get(s.id)?.data || {})})).map(s => `<article class="source-row"><div class="source-main"><div class="source-heading"><h3>${esc(s.name)}</h3>${tag(sourceLabels[s.status] || s.status, ['success','empty'].includes(s.status) ? 'green' : problems(s) ? 'orange' : '')}</div><div class="source-meta">${esc(s.province)} · ${esc(s.kind)} · ${esc(s.channel)} · ${esc((s.sectors || []).join(' / '))} · 已收录 ${s.stored_count} 条</div><p>${esc(s.scope)}</p>${s.coverage ? tag(({backfill:'有待续采的历史页',limited:'覆盖有限，请结合原站核对',window:'已检查查询窗口'})[s.coverage] || s.coverage, s.coverage === 'window' ? '' : 'orange') : ''}<div class="source-message">${esc(s.message || '尚未执行采集，不能确认可用')}</div><small>最近尝试：${esc(prettyTime(s.last_attempt))}　最近有数据：${esc(prettyTime(s.last_success))}${s.retry_at ? '　自动重试不早于：'+esc(prettyTime(s.retry_at)) : ''}</small><div class="source-links"><a href="${esc(safeURL(s.url))}" target="_blank" rel="noopener noreferrer">平台原站 ↗</a>${s.evidence_url ? `<a href="${esc(safeURL(s.evidence_url))}" target="_blank" rel="noopener noreferrer">目录依据 ↗</a>` : ''}${s.feed_url ? `<a href="${esc(safeURL(s.feed_url))}" target="_blank" rel="noopener noreferrer">汇聚入口 ↗</a>` : ''}</div></div><div class="source-actions"><button class="button" data-source-toggle="${esc(s.id)}" data-enabled="${s.enabled}">${s.enabled ? '停用来源' : '启用来源'}</button><button class="button" data-source-collect="${esc(s.id)}" ${state.running ? 'disabled' : ''}>单独采集</button></div></article>`).join('') : empty('没有匹配的数据源','调整名称、地区或状态筛选。');
+  hydrateSourceDetails(rows.slice(0,sourceLimit));
+  applyPermissions();
 }
+async function hydrateSourceDetails(rows) {
+  if (sourceDetailsLoading || state.page!=='settings') return;
+  const missing=rows.filter(s=>!sourceDetails.has(s.id) || Date.now()-sourceDetails.get(s.id).at>30000).slice(0,100);
+  if (!missing.length) return;
+  sourceDetailsLoading=true;
+  try {
+    const params=new URLSearchParams(); missing.forEach(s=>params.append('ids',s.id));
+    const data=await api('/api/sources/details?'+params);
+    data.items.forEach(s=>sourceDetails.set(s.id,{data:s,at:Date.now()}));
+    sourceDetailsLoading=false;
+    if (state.page==='settings') renderSources();
+  } catch (error) { sourceDetailsLoading=false; toast('来源详情暂时无法加载，请稍后重试',true); }
+}
+async function loadCatalogue(full=false) {
+  if (!state.meta) return;
+  if (!full && catalogueLoadedAt && Date.now()-catalogueLoadedAt<60000) return;
+  const data=await api('/api/sources?summary=true');
+  state.meta.source_configs=data.items; catalogueLoadedAt=Date.now();
+  updateSourceOptions(); applyPermissions();
+}
+function applyPermissions() {
+  if (!currentAccount) return;
+  const admin=currentAccount.role==='admin';
+  for (const id of ['collectButton','settingsCollect','provincialCollect','stopCollect','scheduleEnabled','scheduleContinuous','scheduleInterval','schedulePages']) {
+    const node=$('#'+id); if (node && !admin) node.disabled=true;
+  }
+  for (const selector of ['#scheduleForm button','#sourceImportForm button','#memberForm button','[data-source-toggle]','[data-source-collect]']) {
+    $$(selector).forEach(node => { if (!admin) node.disabled=true; });
+  }
+  if (currentAccount.role==='viewer') {
+    $$('#leadForm input,#leadForm select,#leadForm button,#noteForm input,#noteForm textarea,#noteForm button').forEach(node => node.disabled=true);
+  }
+}
+async function loadAccounts() {
+  if (currentAccount?.role!=='admin') return;
+  const data=await api('/api/admin/users');
+  $('#userList').innerHTML=data.items.map(u=>`<div class="account-row"><span>${esc(u.username)} · ${esc(({admin:'管理员',member:'成员',viewer:'只读'})[u.role])} · ${u.active?'启用':'停用'}</span><button class="button" data-user-id="${u.id}" data-user-role="${esc(u.role)}" data-user-active="${!!u.active}">${u.active?'停用':'启用'}</button></div>`).join('');
+  const health=await api('/api/admin/health');
+  $('#adminHealth').textContent=`磁盘剩余 ${(health.disk_free_bytes/1024**3).toFixed(1)} GB · 运行期间服务错误 ${health.requests.errors} 次 · 连续采集 ${health.schedule.enabled&&health.schedule.continuous?'开启':'未开启'} · 稳定性观察 ${health.observation?.observed_hours||0}/72 小时（${health.observation?.status==='passed'?'通过':health.observation?.status==='attention'?'需处理':health.observation?.status==='pending'?'待开始':'观察中'}）`;
+}
+$('#userForm').addEventListener('submit',e=>{e.preventDefault();const form=e.currentTarget;busy($('button',form),async()=>{await api('/api/admin/users','POST',Object.fromEntries(new FormData(form)));form.reset();await loadAccounts();toast('账号已创建，请通过可信渠道交付初始密码');});});
+$('#userList').addEventListener('click',e=>{const b=e.target.closest('[data-user-id]');if(b)busy(b,async()=>{await api('/api/admin/users/'+b.dataset.userId,'PATCH',{active:b.dataset.userActive!=='true',role:b.dataset.userRole});await loadAccounts();});});
+$('#auditButton').addEventListener('click',e=>busy(e.currentTarget,async()=>{const d=await api('/api/admin/audit');$('#auditList').innerHTML=d.items.map(a=>`<div class="run-row">${esc(a.username||'未登录')} · ${esc(a.action)} · ${esc(a.target)} · ${a.status} · ${esc(new Date(a.at*1000).toLocaleString())}</div>`).join('')||'暂无记录';}));
+$('#accountButton')?.addEventListener('click',()=>$('#accountDialog').showModal());
+$('#closeAccount').addEventListener('click',()=>$('#accountDialog').close());
+$('#logoutButton')?.addEventListener('click',e=>busy(e.currentTarget,async()=>{await api('/api/auth/logout','POST',{});location.replace('/login');}));
+$('#passwordForm').addEventListener('submit',e=>{e.preventDefault();const form=e.currentTarget;busy($('button',form),async()=>{await api('/api/auth/password','POST',Object.fromEntries(new FormData(form)));form.reset();location.replace('/login');});});
 for (const id of ['sourceKind','sourceProvince','sourceHealth','sourceChannel']) $('#'+id).addEventListener('change', () => { sourceLimit=50; renderSources(); });
 $('#sourceSector').addEventListener('change', () => { sourceLimit=50; updateSourceOptions(); renderSources(); state.offset=0; search(); });
 $('#sourceQuery').addEventListener('input', () => { sourceLimit=50; renderSources(); });
 $('#moreSources').addEventListener('click', () => { sourceLimit+=50; renderSources(); });
 $('#scheduleForm').addEventListener('input', () => { scheduleDirty = true; });
 $('#scheduleForm').addEventListener('submit', e => { e.preventDefault(); busy($('button',e.currentTarget), async () => {
-  const body = {enabled:$('#scheduleEnabled').checked,interval_minutes:Number($('#scheduleInterval').value),pages_per_source:Number($('#schedulePages').value)};
+  const body = {enabled:$('#scheduleEnabled').checked,continuous:$('#scheduleContinuous').checked,interval_minutes:Number($('#scheduleInterval').value),pages_per_source:Number($('#schedulePages').value)};
   await api('/api/schedule','PUT',body); scheduleDirty=false; await refreshMeta(); toast('自动更新计划已保存，重启后继续生效');
 }); });
 $('#sourceList').addEventListener('click', e => {

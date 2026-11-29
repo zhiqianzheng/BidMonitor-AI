@@ -1,10 +1,13 @@
 """Persistent source health and a single non-overlapping local collection scheduler."""
 import threading
+import shutil
+from pathlib import Path
 from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
 from .sources import catalogue
+from ..source_policy import excluded_aggregator_source, excluded_aggregator_url
 from .sectors import matches_industry, source_sectors, source_names
 from .feeds import collect_source, FeedUnavailable
 from ..storage.workbench import now, ConflictError
@@ -25,8 +28,10 @@ def future(minutes):
 class CollectionService:
     def __init__(self, store, runner=collect_source, sources=None):
         self.store, self.runner = store, runner
-        self.catalogue = {s['id']: s for s in (sources if sources is not None else catalogue())}
+        self.catalogue = {s['id']: s for s in (sources if sources is not None else catalogue()) if not excluded_aggregator_source(s)}
         for source in store.setting('custom_sources', []):
+            if excluded_aggregator_source(source):
+                continue
             self.catalogue[source['id']] = self.catalogue.get(source['id'], {}) | source
         for source in self.catalogue.values():
             source['sectors'] = source_sectors(source)
@@ -53,7 +58,7 @@ class CollectionService:
                         self.host_blocks[host] = list(dict.fromkeys(self.host_blocks.get(host, []) + [row['id']]))[:3]
         if saved_host_blocks is None:
             self.store.set_setting('source_host_blocks', self.host_blocks)
-        default = dict(enabled=True, interval_minutes=60, pages_per_source=3, next_run=future(60), last_run=None)
+        default = dict(enabled=True, continuous=False, interval_minutes=60, pages_per_source=3, next_run=future(60), last_run=None)
         self.schedule = default | store.setting('collection_schedule', {})
         self.store.set_setting('collection_schedule', self.schedule)
 
@@ -88,6 +93,8 @@ class CollectionService:
             known = {source_identity(s) for s in self.catalogue.values()}
             added, duplicate = [], 0
             for source in candidates:
+                if excluded_aggregator_source(source):
+                    continue
                 key = source_identity(source)
                 if key in known:
                     duplicate += 1
@@ -116,10 +123,9 @@ class CollectionService:
             catalogue = list(self.catalogue.values())
         with self.store.connection() as db:
             health = {r['id']: dict(r) for r in db.execute('SELECT * FROM workbench_sources')}
-            counts = {r[0]: r[1] for r in db.execute('SELECT source_id,count(*) FROM project_sources GROUP BY source_id')}
         coverage = self.store.setting('source_coverage', {})
         return [s | health[s['id']] | coverage.get(s['id'], {}) | {'enabled': bool(health[s['id']]['enabled']),
-                                       'stored_count': counts.get(s['id'], 0)} for s in catalogue]
+                                       'stored_count': health[s['id']]['stored_count']} for s in catalogue]
 
     def source_scope(self, industry='', sector=''):
         with self.lock:
@@ -132,13 +138,13 @@ class CollectionService:
         with self.lock:
             return dict(self.schedule)
 
-    def configure(self, enabled, interval_minutes, pages_per_source):
+    def configure(self, enabled, interval_minutes, pages_per_source, continuous=False):
         if not 15 <= interval_minutes <= 1440 or not 1 <= pages_per_source <= 20:
             raise ValueError('更新间隔须为 15–1440 分钟，每个来源 1–20 页')
         with self.lock:
-            self.schedule.update(enabled=enabled, interval_minutes=interval_minutes,
+            self.schedule.update(enabled=enabled, continuous=continuous, interval_minutes=interval_minutes,
                                  pages_per_source=pages_per_source,
-                                 next_run=future(interval_minutes) if enabled else None)
+                                 next_run=(now() if continuous else future(interval_minutes)) if enabled else None)
             self.store.set_setting('collection_schedule', self.schedule)
             self.wake.set()
             return dict(self.schedule)
@@ -154,13 +160,19 @@ class CollectionService:
 
     def start(self, key=None, automatic=False, provincial=False, pending_only=False, industry='', sector='', source_name='', source_ids=None):
         with self.lock:
+            if self.job['running']:
+                raise ConflictError('已有采集任务正在运行')
+        available = self.sources()
+        with self.lock:
             if self.closed.is_set():
                 raise ConflictError('服务正在关闭')
+            if shutil.disk_usage(Path(self.store.db_path).parent).free < 1024**3:
+                raise ConflictError('磁盘剩余不足 1 GB，暂停新一轮采集，请联系管理员')
             if self.job['running']:
                 raise ConflictError('已有采集任务正在运行')
             if key and key not in self.catalogue:
                 raise KeyError(key)
-            sources = [s for s in self.sources() if s['id'] == key] if key else [s for s in self.sources() if s['enabled']]
+            sources = [s for s in available if s['id'] == key] if key else [s for s in available if s['enabled']]
             sources = [s for s in sources if matches_industry(s, industry) and matches_industry(s, sector)
                        and (not source_name or source_name in source_names(s))]
             if source_ids is not None:
@@ -177,7 +189,7 @@ class CollectionService:
                         and any(marker in (s.get('last_error') or '') for marker in ('HTTP 429', '限流提示页'))]
             sources = [s for s in sources if s not in cooldown]
             if automatic:
-                sources = [s for s in sources if not s['retry_at'] or s['retry_at'] <= now()]
+                sources = [s for s in sources if s['status'] != 'needs_adapter' and (not s['retry_at'] or s['retry_at'] <= now())]
             if not sources:
                 if automatic:
                     self.schedule['next_run'] = future(self.schedule['interval_minutes'])
@@ -227,6 +239,8 @@ class CollectionService:
             with self.lock:
                 self.discovered_candidates.extend(result.get('discovered_sources', []))
             for row in result['rows']:
+                if excluded_aggregator_url(row.get('url')):
+                    continue
                 if self.stop.is_set():
                     break
                 project, created = self.store.upsert_project(row, preserve_source=True)
@@ -330,19 +344,21 @@ class CollectionService:
                 if self.job.get('cooldown_skipped'):
                     self.job['message'] += '；限流冷却跳过：' + '、'.join(self.job['cooldown_skipped'])
                 if not self.job.get('source_id'):
-                    self.schedule['next_run'] = future(self.schedule['interval_minutes']) if self.schedule['enabled'] else None
+                    self.schedule['next_run'] = (now() if self.schedule['continuous'] else future(self.schedule['interval_minutes'])) if self.schedule['enabled'] else None
                 self.job['finished_at'] = now()
                 self.store.set_setting('collection_last_job', self.job)
                 self.store.set_setting('collection_schedule', self.schedule)
+                self.wake.set()
 
     def tick(self):
         with self.lock:
             due = self.schedule['next_run']
-            if self.schedule['enabled'] and due and due <= now() and not self.job['running']:
-                try:
-                    self.start(automatic=True)
-                except ValueError:
-                    pass
+            ready = self.schedule['enabled'] and (self.schedule['continuous'] or (due and due <= now())) and not self.job['running']
+        if ready:
+            try:
+                self.start(automatic=True)
+            except (ValueError, ConflictError):
+                pass
 
     def open(self):
         if self.scheduler and self.scheduler.is_alive():

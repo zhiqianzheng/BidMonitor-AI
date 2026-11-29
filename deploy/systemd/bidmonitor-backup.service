@@ -1,0 +1,20 @@
+[Unit]
+Description=BidMonitor verified database snapshot
+
+[Service]
+Type=oneshot
+TimeoutStartSec=3600
+MemoryMax=3G
+User=bidmonitor
+Group=bidmonitor
+WorkingDirectory=/opt/bidmonitor/current
+EnvironmentFile=/etc/bidmonitor/workbench.env
+ExecStart=/opt/bidmonitor/current/.venv/bin/python -m apps.workbench.bidmonitor_workbench.manage backup --destination /var/backups/bidmonitor --retention 7
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/backups/bidmonitor /var/lib/bidmonitor/data

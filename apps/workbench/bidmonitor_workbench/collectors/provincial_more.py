@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 import requests
+from .transport import public_session
 from bs4 import BeautifulSoup
 
 from .detail import fetch_page, normalized_date
@@ -54,7 +55,7 @@ def collect_tianjin(source, stop, pages, html_fetch, page_fetch=fetch_page):
     columns = ['1665', '1664', '1663', '1666', '2014', '2013', '2015', '2016', '1662', '1994', '2033', '2034']
     municipal = {'1665', '1663', '2014', '2015', '1662', '2033'}
     rotation = int(state.get('_next_category', 0)) % len(columns)
-    with requests.Session() as session:
+    with public_session() as session:
         def read(url, data=None):
             nonlocal last_request
             delay = max(0, last_request+4-time.monotonic())

@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BidMonitor · 招标与销售线索工作台</title>
-  <link rel="stylesheet" href="/assets/app.css?v=refine-keyword-1"><script src="/assets/app.js?v=refine-keyword-1" defer></script>
-</head>
-<body>
+  <link rel="stylesheet" href="/assets/app.css?v=refine-keyword-1"><script src="/assets/app.js?v=production-2" defer></script>
+<link rel="stylesheet" href="/assets/account.css?v=production-1"></head>
+<body data-role="viewer">
   <aside class="sidebar">
     <a class="brand" href="#search"><span class="brand-mark">B<span>·</span></span><span>BidMonitor<small>招标与销售线索</small></span></a>
-    <div class="workspace"><span class="workspace-avatar">团</span><div>我的团队工作台<small>本地版 · V1</small></div><span class="live-dot"></span></div>
+    <div class="workspace"><span class="workspace-avatar">团</span><div>我的团队工作台<small>团队版 · 2.1</small></div><span class="live-dot"></span></div>
     <div class="nav-label">工作空间</div>
     <nav aria-label="主导航">
       <a href="#search" data-page="search"><span class="nav-icon">⌕</span>标讯搜索<span class="nav-count" id="navProjects">0</span></a>
@@ -18,7 +18,7 @@
     <div class="sidebar-bottom"><span class="live-dot"></span> 数据保存在本机<small>先发现机会，再推进成交。</small></div>
   </aside>
   <div class="app-shell">
-    <header class="topbar"><div><span class="muted">工作空间</span><span class="slash">/</span><span id="breadcrumb">标讯搜索</span></div><div class="top-actions"><span class="local-badge">LOCAL WORKSPACE</span><span class="avatar">我</span></div></header>
+    <header class="topbar"><div><span class="muted">工作空间</span><span class="slash">/</span><span id="breadcrumb">标讯搜索</span></div><div class="top-actions"><span class="local-badge">TEAM WORKSPACE</span><div class="account-actions"><span id="accountName"></span><button id="accountButton" class="text-button">账号</button><button id="logoutButton" class="text-button">退出</button></div></div></header>
     <main>
       <section class="page active" id="page-search">
         <div class="page-heading"><div><div class="eyebrow">DISCOVER OPPORTUNITIES</div><h1>找到值得跟进的项目</h1><p>全行业 · 工程 / 货物 / 服务 · 保留标题、原始链接和发布时间，排除中标成交信息。</p></div><button class="button primary" id="collectButton">↻ 采集最新公告</button></div>
@@ -41,18 +41,19 @@
       </section>
       <section class="page" id="page-settings">
         <div class="page-heading"><div><div class="eyebrow">YOUR DATA, YOUR WORKSPACE</div><h1>数据与团队成员</h1><p>了解数据来自哪里，明确下一步由谁负责。</p></div></div>
-        <div id="sourceStats" class="stats"></div>
+        <article class="panel admin-only"><h2>登录账号与权限</h2><p>管理员管理采集和账号；成员录入及跟进；只读用户查看数据。</p><form id="userForm" class="form-grid"><label>账号<input name="username" required minlength="2" maxlength="60" autocomplete="off"></label><label>初始密码<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><label>角色<select name="role"><option value="member">成员</option><option value="viewer">只读</option><option value="admin">管理员</option></select></label><button class="button primary" type="submit">创建账号</button></form><div id="userList" class="account-list"></div><button id="auditButton" class="button">查看最近操作</button><div id="auditList"></div><div id="adminHealth" class="notice"></div></article><div id="sourceStats" class="stats"></div>
         <div class="settings-grid"><article class="panel"><div class="panel-title"><h2>自动更新</h2><span class="tag green">本机调度</span></div>
-          <p>后台按计划更新已启用来源。关闭网页后仍可采集，电脑休眠、关机或退出后台服务期间暂停；重新运行后会补执行到期任务。</p>
-          <form id="scheduleForm"><label class="check"><input id="scheduleEnabled" type="checkbox"> 启用定时更新</label>
-            <div class="form-grid"><label>更新间隔（分钟）<input id="scheduleInterval" type="number" min="15" max="1440" required value="60"></label><label>每个来源 / 栏目页数<input id="schedulePages" type="number" min="1" max="20" required value="3"></label></div>
+          <p>后台采集已启用来源，支持连续采集和定时更新。关闭网页后仍可采集，电脑休眠、关机或退出后台服务期间暂停；重新运行后会补执行到期任务。</p>
+          <form id="scheduleForm"><label class="check"><input id="scheduleEnabled" type="checkbox"> 启用自动采集</label>
+            <label class="check"><input id="scheduleContinuous" type="checkbox"> 连续采集（本轮结束立即继续，保留来源冷却）</label>
+            <div class="form-grid"><label>定时模式间隔（分钟）<input id="scheduleInterval" type="number" min="15" max="1440" required value="60"></label><label>每个来源 / 栏目页数<input id="schedulePages" type="number" min="1" max="20" required value="3"></label></div>
             <p class="muted">省站接口分别读取最新页与补采页。首次补采近 7 天，后续保留 2 天重叠；未读完的分页会在下轮继续。受限来源请结合原站核对。</p>
-            <div class="form-footer"><span class="muted">默认每小时；单来源失败逐步延长重试间隔。</span><button class="button primary" type="submit">保存更新计划</button></div>
+            <div class="form-footer"><span class="muted">连续模式不等待定时间隔；单来源失败逐步延长重试间隔。</span><button class="button primary" type="submit">保存更新计划</button></div>
           </form><div id="scheduleStatus" class="notice"></div>
           <div class="collection-status" id="collectionStatus"></div><progress id="collectionProgress" max="1" value="0" aria-label="采集进度"></progress>
           <div class="toolbar-actions"><button class="button primary" id="provincialCollect">采集省站直连</button><button class="button" id="settingsCollect">开始采集</button><button class="button" id="stopCollect">停止采集</button></div></article>
-        <article class="panel"><h2>团队成员</h2><p>成员用于分配线索负责人。本机版暂不提供独立账号和访问权限；服务仅监听本机地址。</p><form id="memberForm" class="inline-form"><input name="name" placeholder="输入成员姓名" required maxlength="50" aria-label="新成员姓名"><button class="button primary">添加</button></form><div class="member-list" id="memberList"></div><div class="notice" id="timezoneInfo"></div></article></div>
-        <article class="panel"><h2>扩充来源库</h2><p>可批量导入地市县交易平台、行业企业、招标代理、高校和医院等网站。每次最多 10000 条，重复列表地址自动跳过，保存后持续参与采集。仅导入目录不代表采集成功。</p>
+        <article class="panel"><h2>团队成员</h2><p>成员用于分配线索负责人。登录账号决定访问权限；团队成员用于分配线索负责人。</p><form id="memberForm" class="inline-form"><input name="name" placeholder="输入成员姓名" required maxlength="50" aria-label="新成员姓名"><button class="button primary">添加</button></form><div class="member-list" id="memberList"></div><div class="notice" id="timezoneInfo"></div></article></div>
+        <article class="panel admin-only"><h2>扩充来源库</h2><p>可批量导入地市县交易平台、行业企业、招标代理、高校和医院等网站。每次最多 10000 条，重复列表地址自动跳过，保存后持续参与采集。仅导入目录不代表采集成功。</p>
           <form id="sourceImportForm"><label>来源 CSV 文件（UTF-8，可选）<input id="sourceImportFile" type="file" accept=".csv,text/csv"></label>
             <label for="sourceImportCSV">或粘贴 CSV（名称、网址必填，地区、类别可选）</label><textarea id="sourceImportCSV" rows="6" maxlength="2000000" style="width:100%" placeholder="名称,网址,地区,类别&#10;示例采购中心,https://example.com/notices/,全国,行业平台"></textarea>
             <p class="muted">类别：政府采购、公共资源、企业招标、行业平台、招标代理、高校科研、医疗卫生、金融采购、综合招标。公开静态列表使用通用采集；动态接口标为待适配，遇反爬自动停用。</p>
@@ -74,5 +75,5 @@
   <dialog id="detailDialog" class="detail-dialog"><div class="drawer-top"><span>项目详情</span><div><button class="text-button" id="copyProjectLink">复制工作台链接</button><button class="close-button" id="closeDetail" aria-label="关闭项目详情">×</button></div></div><div id="detailBody"></div></dialog>
   <dialog id="projectDialog" class="form-dialog"><form id="projectForm"><div class="dialog-heading"><div><h2>录入项目</h2><p>保存公开公告或团队已知的商机，未知字段可留空。</p></div><button type="button" class="close-button" id="closeProject" aria-label="关闭录入">×</button></div><div class="form-grid"><label class="full">项目标题<input name="title" required minlength="4" maxlength="500"></label><label class="full">原文链接<input name="url" type="url" placeholder="https://…（可选）" maxlength="2000"></label><label>公告类型<select name="notice_type" id="newNoticeType"></select></label><label>来源<input name="source" value="手动录入" maxlength="100"></label><label>项目方向（可自填校正）<input name="industry" id="newIndustry" list="industryOptions" maxlength="60" value="待分类"><datalist id="industryOptions"></datalist></label><label>采购类别<select name="category" id="newCategory"><option>待分类</option><option>工程</option><option>货物</option><option>服务</option></select></label><label>地区<input name="region" maxlength="100" placeholder="例如：江苏省"></label><label>发布日期<input name="published_at" type="date"></label></div><div class="form-footer"><span class="muted">相同原文链接会更新已有公告。</span><button class="button primary" type="submit">保存项目</button></div></form></dialog>
   <div class="toast" id="toast" role="status" hidden></div>
-</body>
+<dialog id="accountDialog"><div class="dialog-heading"><h2>修改密码</h2><button id="closeAccount" class="text-button">关闭</button></div><p>修改后所有设备上的登录会话失效，请重新登录。</p><form id="passwordForm"><label>当前密码<input type="password" name="old_password" autocomplete="current-password" required></label><label>新密码（至少 12 个字符）<input type="password" name="new_password" autocomplete="new-password" minlength="12" maxlength="256" required></label><button class="button primary" type="submit">修改密码</button></form></dialog></body>
 </html>

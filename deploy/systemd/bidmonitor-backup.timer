@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily BidMonitor database backup
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=300
+Persistent=true
+Unit=bidmonitor-backup.service
+[Install]
+WantedBy=timers.target

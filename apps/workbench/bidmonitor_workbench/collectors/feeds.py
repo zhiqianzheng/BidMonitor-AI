@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit, urldefrag
 
 import requests
+from .transport import public_session
 from bs4 import BeautifulSoup
 
 from .detail import fetch_page, public_url, normalized_date, MAX_BYTES
@@ -40,7 +41,7 @@ def public_json(url, data=None, json_data=None, content_type=None, decoder=None,
     if content_type:
         headers['Content-Type'] = content_type
     try:
-        with requests.request('POST' if data is not None or json_data is not None else 'GET', url, data=data, json=json_data,
+        with public_session() as session, session.request('POST' if data is not None or json_data is not None else 'GET', url, data=data, json=json_data,
                               headers=headers, timeout=(8, 20),
                               allow_redirects=False, stream=True) as response:
             if response.status_code in (401, 403, 429):

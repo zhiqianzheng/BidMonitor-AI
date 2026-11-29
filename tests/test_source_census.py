@@ -15,7 +15,7 @@ class CensusTests(unittest.TestCase):
   self.assertFalse(census.add(self.db,{'name':'某市招标采购网','url':'https://www.qianlima.com/zb/area_123/'},'https://directory.example.org/','测试'))
   self.assertEqual(self.db.execute('SELECT COUNT(*) FROM candidates').fetchone()[0],0)
   self.assertEqual(self.db.execute('SELECT COUNT(*) FROM excluded_links').fetchone()[0],1)
-  self.assertTrue(census.add(self.db,{'name':'千里马招标网','url':'https://www.qianlima.com/'},'https://directory.example.org/','测试'))
+  self.assertFalse(census.add(self.db,{'name':'千里马招标网','url':'https://www.qianlima.com/'},'https://directory.example.org/','测试'))
  def test_identity_dedup_retains_all_evidence_and_spa_routes(self):
   row={'name':'某省公共资源交易平台','url':'https://portal.example.org/#/city/one','kind':'公共资源'}
   self.assertTrue(census.add(self.db,row,'https://directory.example.org/a','测试'))

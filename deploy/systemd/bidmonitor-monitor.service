@@ -1,0 +1,15 @@
+[Unit]
+Description=BidMonitor liveness and backup monitor
+After=bidmonitor.service
+[Service]
+Type=oneshot
+TimeoutStartSec=30
+User=bidmonitor
+Group=bidmonitor
+WorkingDirectory=/opt/bidmonitor/current
+EnvironmentFile=/etc/bidmonitor/workbench.env
+ExecStart=/opt/bidmonitor/current/.venv/bin/python -m apps.workbench.bidmonitor_workbench.ops --backup-root /var/backups/bidmonitor
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/bidmonitor/data

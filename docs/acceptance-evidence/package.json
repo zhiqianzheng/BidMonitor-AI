@@ -1,0 +1,10 @@
+{
+  "unpacked_manifest": true,
+  "fresh_database": true,
+  "anonymous_denied": true,
+  "login": true,
+  "metadata": true,
+  "accounts": true,
+  "logout": true,
+  "business_records_inserted": 0
+}

@@ -11,6 +11,7 @@ from urllib.parse import urldefrag, urlsplit
 from .taxonomy import NOTICE_TYPES, INDUSTRIES, CATEGORIES, classify_notice, suggest_category, suggest_industry
 from .taxonomy import is_result_notice, DISCOVERY_TYPES
 from .availability import availability_state, availability_fields
+from ..source_policy import excluded_aggregator_url
 
 
 STAGES = ("待评估", "已认领", "已联系", "准备投标", "已投标", "成交", "失标", "放弃")
@@ -103,11 +104,17 @@ class WorkbenchStore:
                     for row in db.execute('SELECT id,title FROM projects').fetchall():
                         db.execute(f'UPDATE projects SET {column}=? WHERE id=?', (classify_field(row['title']),row['id']))
 
+            from .migrations import migrate_search, migrate_fulltext, migrate_source_counts
+            migrate_search(db)
+            migrate_fulltext(db)
+            migrate_source_counts(db)
+
     @contextmanager
     def connection(self):
         db = sqlite3.connect(self.db_path, timeout=30)
         db.row_factory = sqlite3.Row
         db.create_function("is_result_notice", 2, is_result_notice, deterministic=True)
+        db.create_function("excluded_aggregator_url", 1, excluded_aggregator_url, deterministic=True)
         db.execute("PRAGMA foreign_keys=ON")
         try:
             with db:
@@ -170,13 +177,16 @@ class WorkbenchStore:
         if availability not in ("active", "open", "unknown", "closed", "all"):
             raise ValueError("未知截止状态筛选")
         checked_at = datetime.now(timezone.utc)
-        clauses, args = ["is_result_notice(p.title,p.notice_type)=0"], []
+        clauses, args = ["p.search_visible=1"], []
         # Each keyword adds an AND clause before counting and pagination.
         for term in [*q.strip().split()[:12], *refine.strip().split()]:
             escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            cols = ("p.title",)
-            clauses.append("(" + " OR ".join(c + " LIKE ? ESCAPE '\\'" for c in cols) + ")")
-            args.extend(["%" + escaped + "%"] * len(cols))
+            if len(term) >= 3:
+                clauses.append('p.rowid IN (SELECT rowid FROM projects_fts WHERE projects_fts MATCH ?)')
+                args.append('"' + term.replace('"','""') + '"')
+            else:
+                clauses.append("p.title LIKE ? ESCAPE '\\'")
+                args.append('%' + escaped + '%')
         types = [notice_type] if isinstance(notice_type, str) else (notice_type or [])
         types = list(dict.fromkeys(t for t in types if t))
         if types:
@@ -357,7 +367,7 @@ class WorkbenchStore:
 
     def meta(self):
         with self.connection() as db:
-            total = db.execute("SELECT count(*) FROM projects WHERE is_result_notice(title,notice_type)=0").fetchone()[0]
+            total = db.execute("SELECT count(*) FROM projects WHERE search_visible=1").fetchone()[0]
             ready = db.execute("SELECT count(*) FROM projects WHERE detail_status='ready'").fetchone()[0]
             stages = {r[0]: r[1] for r in db.execute("SELECT stage,count(*) FROM leads GROUP BY stage")}
             return {
@@ -365,9 +375,8 @@ class WorkbenchStore:
                 "stages": stages, "due": len(self.leads(due=True)),
                 "members": [r[0] for r in db.execute("SELECT name FROM members ORDER BY id")],
                 "regions": [r[0] for r in db.execute("SELECT DISTINCT region FROM projects WHERE region<>'' ORDER BY region")],
-                "sources": [r[0] for r in db.execute('''SELECT source FROM projects WHERE source<>''
-                    UNION SELECT s.search_name FROM workbench_sources s JOIN project_sources ps ON ps.source_id=s.id
-                    WHERE s.search_name<>'' ORDER BY 1''')],
+                "sources": [r[0] for r in db.execute('''SELECT source FROM projects WHERE source<>'' AND search_visible=1
+                    UNION SELECT s.search_name FROM workbench_sources s WHERE s.search_name<>'' AND s.status<>'excluded' AND s.stored_count>0 ORDER BY 1''')],
                 "notice_types": DISCOVERY_TYPES, "stage_options": STAGES,
                 "industries": sorted(set(INDUSTRIES) | {r[0] for r in db.execute('SELECT DISTINCT industry FROM projects')}),
                 "categories": CATEGORIES,

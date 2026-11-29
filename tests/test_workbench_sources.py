@@ -101,7 +101,7 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(list(parse_listing(html, SOURCE['url'], SOURCE)), [])
 
     def test_import_api(self):
-        with tempfile.TemporaryDirectory() as folder, TestClient(create_app(Path(folder)/'test.db')) as client:
+        with tempfile.TemporaryDirectory() as folder, TestClient(create_app(Path(folder)/'test.db', security=False)) as client:
             response = client.post('/api/sources/import', json={'csv': '名称,网址\n测试来源,https://example.com/notices/'})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()['added'], 1)

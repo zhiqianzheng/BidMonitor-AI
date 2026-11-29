@@ -1,0 +1,9 @@
+[Unit]
+Description=Monitor BidMonitor every minute
+[Timer]
+OnBootSec=120
+OnUnitActiveSec=60
+AccuracySec=1s
+Unit=bidmonitor-monitor.service
+[Install]
+WantedBy=timers.target

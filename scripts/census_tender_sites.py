@@ -100,7 +100,10 @@ def level(name, kind):
 def add(c, row, evidence_url, origin, enqueue=True):
     try:
         item = normalize_source(row)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError) as error:
+        if '第三方标讯聚合' in str(error):
+            c.execute('INSERT OR IGNORE INTO excluded_links VALUES(?,?,?,?)',
+                      (redact_url_secrets(row.get('url','')),str(row.get('name',''))[:100],redact_url_secrets(evidence_url),'按来源策略排除第三方标讯聚合网站'))
         return False
     host = urlsplit(item['url']).hostname.removeprefix('www.')
     commercial = any(host == h or host.endswith('.'+h) for h in ('qianlima.com','youzhicai.com','dlzb.com','jianyu360.cn','bidcenter.com.cn','bidchance.com','zbytb.com'))

@@ -1,0 +1,26 @@
+[Unit]
+Description=BidMonitor enterprise workbench
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bidmonitor
+Group=bidmonitor
+WorkingDirectory=/opt/bidmonitor/current
+EnvironmentFile=/etc/bidmonitor/workbench.env
+ExecStart=/opt/bidmonitor/current/.venv/bin/python -m apps.workbench.bidmonitor_workbench
+Restart=always
+RestartSec=5
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/bidmonitor
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=4G
+
+[Install]
+WantedBy=multi-user.target

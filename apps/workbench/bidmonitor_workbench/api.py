@@ -1,6 +1,15 @@
 """Local team workbench. Run through run_workbench.py on the loopback interface."""
 import csv
+import asyncio
 import io
+import os
+import time
+import uuid
+import logging
+import json
+import shutil
+import threading
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -8,10 +17,13 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from .storage.workbench import WorkbenchStore, ConflictError, STAGES, NOTICE_TYPES
 from .collectors.detail import fetch_page
@@ -22,7 +34,9 @@ from .collectors.sectors import SECTORS, INDUSTRY_SOURCE_SECTORS, matches_indust
 from .collectors.collection import CollectionService
 from .collectors.feeds import collect_source
 
-from .paths import database_path
+from .version import VERSION
+from .security import SecurityStore, COOKIE, SESSION_SECONDS, RequestBodyLimitMiddleware
+from .paths import database_path, runtime_home
 
 WEB = Path(__file__).resolve().parent / "web"
 SOURCE = {"name": "中国能建电子采购平台", "url": "https://ec.ceec.net.cn/"}
@@ -118,6 +132,7 @@ class SourceImportInput(Input):
 
 class ScheduleInput(Input):
     enabled: bool
+    continuous: bool = False
     interval_minutes: int = Field(ge=15, le=1440)
     pages_per_source: int = Field(ge=1, le=20)
 
@@ -126,22 +141,134 @@ class SourceInput(Input):
     enabled: bool
 
 
-def create_app(db_path=None):
+class LoginInput(Input):
+    model_config = ConfigDict(extra='forbid')
+    username: str = Field(min_length=2,max_length=60)
+    password: str = Field(min_length=1,max_length=256)
+
+
+class PasswordInput(Input):
+    model_config = ConfigDict(extra='forbid')
+    old_password: str = Field(min_length=1,max_length=256)
+    new_password: str = Field(min_length=12,max_length=256)
+
+
+class UserCreateInput(Input):
+    model_config = ConfigDict(extra='forbid')
+    username: str = Field(min_length=2,max_length=60)
+    password: str = Field(min_length=12,max_length=256)
+    role: Literal['admin','member','viewer'] = 'member'
+
+
+class UserUpdateInput(Input):
+    active: bool
+    role: Literal['admin','member','viewer']
+
+
+def create_app(db_path=None, security=None):
     @asynccontextmanager
     async def lifespan(app):
         collector.open()
+        monitor_stop = threading.Event()
+        def heartbeat():
+            previous, advanced = None, time.monotonic()
+            directory = Path(store.db_path).parent
+            while not monitor_stop.is_set():
+                job = collector.snapshot()
+                progress = (job.get('started_at'), job.get('completed'))
+                if progress != previous or not job['running']:
+                    previous, advanced = progress, time.monotonic()
+                payload = {'at':time.time(),'disk_free_bytes':shutil.disk_usage(directory).free,
+                           'collection':job,'collection_stalled':job['running'] and time.monotonic()-advanced>1200}
+                try:
+                    temporary = directory / 'health.json.tmp'
+                    temporary.write_text(json.dumps(payload,ensure_ascii=False))
+                    temporary.replace(directory / 'health.json')
+                except OSError:
+                    logging.getLogger('bidmonitor.ops').exception('heartbeat_write_failed')
+                monitor_stop.wait(30)
+        monitor = threading.Thread(target=heartbeat,daemon=True,name='workbench-health')
+        monitor.start()
         try:
             yield
         finally:
+            monitor_stop.set()
+            monitor.join(timeout=3)
             collector.close()
 
-    app = FastAPI(title="BidMonitor 团队工作台", docs_url=None, redoc_url=None, lifespan=lifespan)
+    app = FastAPI(title="BidMonitor 团队工作台", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=3)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
     store = WorkbenchStore(db_path or database_path())
     store.import_legacy()
     app.state.store = store
+    auth = None if security is False else (security or SecurityStore(os.environ.get('BIDMONITOR_SECURITY_DB', runtime_home() / 'data' / 'security.db')))
+    app.state.security = auth
+    password_gate = asyncio.Semaphore(2)
+    app.state.request_stats = {'requests': 0, 'errors': 0, 'slow_requests': 0}
+    rate_lock, rates = threading.Lock(), {}
+    cache_lock, meta_cache = threading.Lock(), {}
+    def cached(key, ttl, compute):
+        with cache_lock:
+            entry = meta_cache.get(key)
+            if entry and time.monotonic() - entry[0] < ttl:
+                return entry[1]
+            value = compute()
+            meta_cache[key] = (time.monotonic(), value)
+            return value
+
     collector = CollectionService(store, runner=lambda source, stop, pages: collect_source(source, stop, pages, html_fetch=fetch_page))
     app.state.collector = collector
+
+    @app.middleware("http")
+    async def access_control(request: Request, call_next):
+        started = time.monotonic()
+        request_id = uuid.uuid4().hex
+        path, method = request.url.path, request.method
+        user = auth.session(request.cookies.get(COOKIE)) if auth else {'id':0,'username':'local','role':'admin','csrf':''}
+        request.state.user = user
+        if auth and (path.startswith('/api/') and path not in ('/api/health','/api/auth/login')):
+            if not user:
+                return JSONResponse({'detail':'请先登录'},status_code=401)
+            admin_path = path.startswith('/api/admin/') or (method not in ('GET','HEAD') and path.startswith(('/api/sources','/api/collect','/api/schedule','/api/members')))
+            if admin_path and user['role'] != 'admin':
+                await run_in_threadpool(auth.audit,user['id'],'permission_denied',path,403)
+                return JSONResponse({'detail':'需要管理员权限'},status_code=403)
+            if method not in ('GET','HEAD','OPTIONS'):
+                if path not in ('/api/auth/logout','/api/auth/password') and user['role'] == 'viewer':
+                    await run_in_threadpool(auth.audit,user['id'],'permission_denied',path,403)
+                    return JSONResponse({'detail':'只读账号不能修改数据'},status_code=403)
+                import hmac
+                if not hmac.compare_digest(request.headers.get('x-csrf-token',''),user['csrf']):
+                    return JSONResponse({'detail':'请求验证失败，请刷新页面'},status_code=403)
+            if True:
+                with rate_lock:
+                    tick = time.monotonic()
+                    for key in list(rates):
+                        if not rates[key] or rates[key][-1] < tick - 60:
+                            rates.pop(key, None)
+                    timestamps = rates.setdefault(user['id'], deque())
+                    while timestamps and timestamps[0] < tick - 60:
+                        timestamps.popleft()
+                    if len(timestamps) >= (600 if user['role']=='admin' else 120):
+                        return JSONResponse({'detail':'请求过于频繁，请稍后再试'},status_code=429,headers={'Retry-After':'60'})
+                    timestamps.append(tick)
+        if auth and path == '/' and not user:
+            return RedirectResponse('/login',status_code=303)
+        response = await call_next(request)
+        if method not in ('GET','HEAD','OPTIONS') and response.status_code < 400:
+            with cache_lock:
+                meta_cache.clear()
+        elapsed = time.monotonic() - started
+        stats = app.state.request_stats
+        stats['requests'] += 1
+        stats['errors'] += int(response.status_code >= 500)
+        stats['slow_requests'] += int(elapsed > 2)
+        response.headers['X-Request-ID'] = request_id
+        if auth and user and method not in ('GET','HEAD','OPTIONS') and not path.startswith('/api/auth/'):
+            await run_in_threadpool(auth.audit,user['id'],method,path,response.status_code)
+        logging.getLogger('bidmonitor.access').info('request id=%s method=%s path=%s status=%s seconds=%.3f',request_id,method,path,response.status_code,elapsed)
+        return response
 
     @app.middleware("http")
     async def same_origin(request: Request, call_next):
@@ -161,6 +288,16 @@ def create_app(db_path=None):
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error):
+        # Pydantic's default response includes rejected inputs, including passwords.
+        return JSONResponse({'detail':[{k:item[k] for k in ('loc','msg','type') if k in item} for item in error.errors()]},status_code=422)
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(request: Request, error):
+        logging.getLogger('bidmonitor.error').exception('unhandled_request_error')
+        return JSONResponse({'detail':'服务暂时异常，请稍后重试或联系管理员'},status_code=500)
+
     @app.exception_handler(KeyError)
     async def not_found(request, error):
         return JSONResponse({"detail": "记录不存在"}, status_code=404)
@@ -173,18 +310,108 @@ def create_app(db_path=None):
     async def invalid(request, error):
         return JSONResponse({"detail": str(error)}, status_code=400)
 
+    @app.get('/login')
+    def login_page():
+        return FileResponse(WEB / 'login.html', headers={'Cache-Control':'no-store'})
+
+    @app.post('/api/auth/login')
+    async def login(request: Request, body: LoginInput):
+        if not auth:
+            raise HTTPException(404, '未启用账号服务')
+        username, password = body.username.strip(), body.password
+        if not isinstance(username,str) or not isinstance(password,str) or len(username)>60 or len(password)>256:
+            raise HTTPException(400, '账号或密码格式错误')
+        async with password_gate:
+            result, error = await run_in_threadpool(auth.authenticate,username,password,request.client.host if request.client else 'unknown')
+        if error:
+            await run_in_threadpool(auth.audit,None,'login_failed','',429 if error=='rate_limited' else 401)
+            raise HTTPException(429 if error=='rate_limited' else 401, '尝试次数过多，请 15 分钟后重试' if error=='rate_limited' else '账号或密码错误')
+        response = JSONResponse({'user':result['user'],'csrf':result['csrf']})
+        response.set_cookie(COOKIE,result['token'],httponly=True,secure=os.environ.get('BIDMONITOR_COOKIE_SECURE','1')=='1',samesite='strict',max_age=SESSION_SECONDS,path='/')
+        await run_in_threadpool(auth.audit,result['user']['id'],'login','',200)
+        return response
+
+    @app.get('/api/auth/me')
+    def current_user(request: Request):
+        return {'user':{k:request.state.user[k] for k in ('id','username','role')},'csrf':request.state.user['csrf']}
+
+    @app.post('/api/auth/logout')
+    def logout(request: Request):
+        if auth:
+            auth.logout(request.cookies.get(COOKIE))
+            auth.audit(request.state.user['id'],'logout','',200)
+        response = JSONResponse({'saved':True})
+        response.delete_cookie(COOKIE,path='/')
+        return response
+
+    @app.post('/api/auth/password')
+    async def change_password(request: Request, body: PasswordInput):
+        if auth:
+            async with password_gate:
+                await run_in_threadpool(auth.change_password,request.state.user['id'],body.old_password,body.new_password)
+            await run_in_threadpool(auth.audit,request.state.user['id'],'password_changed','',200)
+        response = JSONResponse({'saved':True})
+        response.delete_cookie(COOKIE,path='/')
+        return response
+
+    @app.get('/api/admin/users')
+    def users():
+        return {'items':auth.users() if auth else []}
+
+    @app.post('/api/admin/users',status_code=201)
+    async def add_user(body: UserCreateInput):
+        if not auth:
+            raise HTTPException(400,'未启用账号服务')
+        async with password_gate:
+            return await run_in_threadpool(auth.create_user,body.username,body.password,body.role)
+
+    @app.patch('/api/admin/users/{key}')
+    async def update_user(key: int,body: UserUpdateInput):
+        if not auth:
+            raise HTTPException(400,'请提供账号启用状态')
+        auth.update_user(key,body.active,body.role)
+        return {'saved':True}
+
+    @app.get('/api/admin/audit')
+    def audit_events(limit: int = Query(100,ge=1,le=500)):
+        return {'items':auth.audit_events(limit) if auth else []}
+
+    @app.get('/api/admin/health')
+    def admin_health():
+        import shutil
+        free = shutil.disk_usage(Path(store.db_path).parent).free
+        with store.connection() as db:
+            health = [dict(r) for r in db.execute('SELECT status,enabled,count(*) AS count FROM workbench_sources GROUP BY status,enabled')]
+            recent = [dict(r) for r in db.execute('SELECT status,count(*) AS count FROM (SELECT status FROM collection_runs ORDER BY id DESC LIMIT 200) GROUP BY status')]
+        from .ops import observation
+        return {'observation':observation(Path(store.db_path).parent/'monitor-history.jsonl'), 'requests':dict(app.state.request_stats),'disk_free_bytes':free,
+                'database_bytes':Path(store.db_path).stat().st_size,'collection':collector.snapshot(),
+                'source_health':health,'recent_runs':recent,
+                'schedule':collector.schedule_snapshot(),'ready':free>1024**3}
+
     @app.get("/")
     def index():
-        return FileResponse(WEB / "index.html")
+        return FileResponse(WEB / "index.html", headers={"Cache-Control":"no-store"})
 
     @app.get("/api/health")
     def health():
-        return {"app": "bidmonitor-workbench", "version": 1}
+        try:
+            with store.connection() as db:
+                db.execute('SELECT key FROM workbench_settings LIMIT 1').fetchone()
+        except Exception:
+            return JSONResponse({'app':'bidmonitor-workbench','ready':False},status_code=503)
+        return {"app": "bidmonitor-workbench", "version": VERSION, "ready":True}
 
     @app.get("/api/meta")
-    def meta():
-        return store.meta() | {"collection": collector.snapshot(), "schedule": collector.schedule_snapshot(), "source_config": SOURCE,
-                               "source_configs": collector.sources(), "source_sectors": SECTORS, "source_industry_sectors": INDUSTRY_SOURCE_SECTORS, "scope": "all_industries",
+    def meta(compact: bool = False, include_sources: bool = False):
+        sources = cached('sources',30,collector.sources) if include_sources else []
+        if compact:
+            fields = {'id', 'name', 'search_name', 'sectors', 'province', 'kind', 'channel',
+                      'status', 'enabled', 'stored_count', 'coverage', 'url', 'scope',
+                      'message', 'last_attempt', 'last_success', 'retry_at', 'evidence_url', 'feed_url'}
+            sources = [{k: v for k, v in source.items() if k in fields} for source in sources]
+        return cached('meta',15,store.meta) | {"collection": collector.snapshot(), "schedule": collector.schedule_snapshot(), "source_config": SOURCE,
+                               "source_configs": sources, "source_sectors": SECTORS, "source_industry_sectors": INDUSTRY_SOURCE_SECTORS, "scope": "all_industries",
                                "timezone": str(datetime.now().astimezone().tzinfo)}
 
     def get_project(key):
@@ -197,6 +424,10 @@ def create_app(db_path=None):
         if not industry and not sector:
             return None
         return collector.source_scope(industry, sector)
+
+    @app.get("/api/collection/status")
+    def collection_status():
+        return {"collection": collector.snapshot(), "schedule": collector.schedule_snapshot()}
 
     @app.get("/api/projects")
     def search(q: str = Query("", max_length=300), region: str = "", notice_type: list[str] | None = Query(None, max_length=100),
@@ -283,8 +514,19 @@ def create_app(db_path=None):
         return collector.import_sources(body.csv)
 
     @app.get("/api/sources")
-    def sources(industry: str = "", sector: str = ""):
-        return {"items": [s for s in collector.sources() if matches_industry(s, industry) and matches_industry(s, sector)]}
+    def sources(industry: str = "", sector: str = "", summary: bool = False):
+        rows = [s for s in cached('sources',30,collector.sources) if matches_industry(s, industry) and matches_industry(s, sector)]
+        if summary:
+            fields = {'id','name','search_name','sectors','province','kind','channel','status','enabled','stored_count','coverage','url'}
+            rows = [{k:v for k,v in s.items() if k in fields} for s in rows]
+        return {"items": rows}
+
+    @app.get('/api/sources/details')
+    def source_details(ids: list[str] = Query(min_length=1,max_length=100)):
+        if any(len(key)>100 for key in ids):
+            raise ValueError('来源编号过长')
+        wanted=set(ids)
+        return {'items':[s for s in cached('sources',30,collector.sources) if s['id'] in wanted]}
 
     @app.patch("/api/sources/{key}")
     def configure_source(key: str, body: SourceInput):
@@ -314,11 +556,20 @@ def create_app(db_path=None):
 
     @app.post("/api/collect/stop")
     def stop_collection():
-        collector.stop.set()
+        with collector.lock:
+            if collector.schedule['continuous']:
+                collector.configure(False, collector.schedule['interval_minutes'], collector.schedule['pages_per_source'], continuous=True)
+            collector.stop.set()
         return {"message": "已请求停止，当前网页请求结束后生效"}
 
     app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")
+    app.add_middleware(RequestBodyLimitMiddleware)
     return app
 
 
-app = create_app()
+def __getattr__(name):
+    if name == 'app':
+        app = create_app()
+        globals()['app'] = app
+        return app
+    raise AttributeError(name)

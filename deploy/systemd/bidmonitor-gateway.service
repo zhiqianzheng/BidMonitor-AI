@@ -1,0 +1,24 @@
+[Unit]
+Description=BidMonitor public gateway
+After=bidmonitor.service
+Wants=bidmonitor.service
+
+[Service]
+User=bidmonitor
+Group=bidmonitor
+WorkingDirectory=/opt/bidmonitor/current
+EnvironmentFile=/etc/bidmonitor/workbench.env
+ExecStart=/opt/bidmonitor/current/.venv/bin/python -m apps.workbench.bidmonitor_workbench.gateway
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

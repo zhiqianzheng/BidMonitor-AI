@@ -5,9 +5,13 @@
 | 应用 | 状态 | 唯一业务代码位置 | 启动命令 |
 | --- | --- | --- | --- |
 | 原版桌面修复版 1.7.6 | 维护中 | [`apps/desktop/bidmonitor_desktop`](apps/desktop/bidmonitor_desktop) | `python run_original.py` |
-| 团队工作台 2.0 维护线 | 维护中 | [`apps/workbench/bidmonitor_workbench`](apps/workbench/bidmonitor_workbench) | `python run_workbench.py` |
+| 团队工作台 2.1 企业独立部署版 | 维护中 | [`apps/workbench/bidmonitor_workbench`](apps/workbench/bidmonitor_workbench) | `python run_workbench.py` |
 | 历史 Web 后台 | 兼容保留 | [`apps/legacy_web/bidmonitor_legacy_web`](apps/legacy_web/bidmonitor_legacy_web) | 旧入口 `server/app.py`，默认 8080 |
 | 未经维护的原始 1.7 | 只读归档 | [`v1.7-original`](https://github.com/zhiqianzheng/BidMonitor-AI/tree/v1.7-original) 标签 | 单独克隆归档标签运行 |
+
+## 企业交付版 2.1
+
+工作台已加入强制登录、管理员/成员/只读权限、操作审计、连续采集、全文检索及备份恢复工具。首次使用需初始化管理员，不存在默认密码。企业单实例的安装、升级、监控和验收见 [交付与运维手册](docs/DELIVERY.md)；部署依赖见 `deploy/requirements.lock`。旧桌面应用的入口和私有数据目录保持独立。
 
 ## 目录说明
 
@@ -75,13 +79,19 @@ python -m venv .venv
 
 团队工作台：
 
+企业工作台建议按锁定依赖安装：`python -m pip install --require-hashes -r deploy/requirements.lock`。首次启动前初始化管理员（密码隐藏输入，无通用默认密码）：
+
+```bash
+python -m apps.workbench.bidmonitor_workbench.manage init-admin --username admin
+```
+
 ```powershell
 .\.venv\Scripts\python.exe run_workbench.py
 # 可选：--no-browser --port 8766
 # 包入口：python -m apps.workbench.bidmonitor_workbench
 ```
 
-默认访问 <http://127.0.0.1:8765>。支持标题搜索、公告类型多选、与已有条件同时满足的关键词二次筛选、负责人和销售线索跟进、来源状态及定时更新。工作台仅收录标题、原始 URL 和公告发布时间，保留来源及分类用于筛选；不再提取正文，不展示截止时间、预算或招标单位。CSV 导出仅包含标题、原始 URL、公告发布时间三列。中标、成交及合同验收等结果类公告不再入库，已有结果记录保留但不显示在公告搜索中。遇到访问限制或安全验证时自动停用来源，可在来源页手动重新启用。服务进程停止后不会继续采集；默认入口是本机工作台，不等于已部署多人公网服务。
+本机监听 <http://127.0.0.1:8765>；企业对外访问使用配置好的 HTTPS 网关。安全 Cookie 默认开启，纯本机 HTTP 调试可显式设置 `BIDMONITOR_COOKIE_SECURE=0`，该设置不应用于公网部署。支持标题搜索、公告类型多选、与已有条件同时满足的关键词二次筛选、负责人和销售线索跟进、来源状态及定时更新。工作台仅收录标题、原始 URL 和公告发布时间，保留来源及分类用于筛选；不再提取正文，不展示截止时间、预算或招标单位。CSV 导出仅包含标题、原始 URL、公告发布时间三列。中标、成交及合同验收等结果类公告不再入库，已有结果记录保留但不显示在公告搜索中。遇到访问限制或安全验证时自动停用来源，可在来源页手动重新启用。服务进程停止后不会继续采集；默认入口是本机工作台，不等于已部署多人公网服务。
 
 历史 Web 后台：旧 `server/start.sh`、`server/setup.sh` 和服务文件继续指向兼容入口，运行的是历史 8080 后台，**不会启动 8765 团队工作台**。`server/README.md` 和 `server/DEPLOY.md` 是这套历史服务的资料。新开发和新部署应先选择所需应用，不要混用历史后台说明。
 
@@ -90,6 +100,8 @@ python -m venv .venv
 来源不按行业限制：包含全国、省市公共资源及政府采购、央企国企、市场化交易平台、代理机构、高校科研、医疗、金融、交通、能源、制造、农业、服务业等入口。跨行业目录保存在 `apps/workbench/bidmonitor_workbench/collectors/extra_sources.json`，每条保留网址出处。集团首页属于待识别入口，不能算已接通采购列表。辅助行业分类、网站数、频道数、实际入库数据、待适配及受限状态在“数据与成员”分别展示；同站跨行业会重复出现在行业统计中。
 
 采集时会从公开导航中发现关联采购平台，保留发现页面、去重入库并接续验证；每轮最多扩展两层，后续定时更新继续推进。新增来源自动加入采集，优先核验新入口；反爬受限来源自动停用；同站多个频道重复限制访问时整体停用该站点，新发现的同站入口也会跳过。手动启用来源或单独重试会清除该站点的跳过记录。固定目录和动态发现均无法证明全国全部网站已经找全，不能将目录数量当作完整率。
+
+工作台排除千里马、采招网、比地、剑鱼、乙方宝、招标雷达等第三方标讯聚合网站及其子域名，按实际网址判断，不依赖来源名称。排除规则统一维护在 `apps/workbench/bidmonitor_workbench/source_policy.py`，同时用于目录、导入、关联发现、采集请求和公告搜索。历史聚合站记录保留在数据库中，但不出现在公告搜索、CSV 导出和公告总数中；已有线索和跟进记录不删除。政府、公共资源、高校、采购主体及实际交易平台继续按原配置采集。
 
 也可通过页面上传 UTF-8 CSV 或粘贴 `名称,网址,地区,类别`，单批最多 10000 条；网址按主机、路径、查询参数及有意义的路由去重，导入后保存在工作台数据库，重启后继续使用。静态列表会识别栏目及下一页；动态接口未适配、日期不明或响应异常时明确报告，不作为成功采集。
 

@@ -76,7 +76,7 @@ class IndustryScopeTests(unittest.TestCase):
 
     def test_search_export_and_source_endpoint_share_scope(self):
         with tempfile.TemporaryDirectory() as folder, patch('apps.workbench.bidmonitor_workbench.collectors.collection.catalogue', return_value=SOURCES):
-            app = create_app(Path(folder)/'test.db')
+            app = create_app(Path(folder)/'test.db', security=False)
             store, collector = app.state.store, app.state.collector
             collector.runner = empty_runner
             for source_id, title, industry in [('power', '华能光伏设备采购公告', '能源电力'),

@@ -23,6 +23,9 @@ def normalize_source(item):
         raise ValueError('来源名称须为 2–100 字')
     if len(url) > 2000 or parsed.scheme not in ('https', 'http') or not parsed.hostname or parsed.username or parsed.password or parsed.port == 0:
         raise ValueError('请填写公开 HTTP/HTTPS 网址，不允许账号密码')
+    from ..source_policy import excluded_aggregator_url
+    if excluded_aggregator_url(url):
+        raise ValueError('已排除第三方标讯聚合网站，请使用原始发布平台网址')
     host = parsed.hostname.lower()
     if host == 'localhost' or '.' not in host or host.endswith(('.local', '.localhost', '.internal')):
         raise ValueError('来源网址不能是本机或内网地址')

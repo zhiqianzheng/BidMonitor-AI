@@ -1,0 +1,14 @@
+{
+  "restored_records": {
+    "projects": 1013400,
+    "leads": 0,
+    "lead_notes": 0,
+    "project_sources": 12781752
+  },
+  "original_snapshot_matches": true,
+  "foreign_key_check": true,
+  "fulltext_integrity_check": true,
+  "admin_login": true,
+  "old_sessions_revoked": true,
+  "migration_and_validation_seconds": 153.21
+}
