@@ -53,3 +53,6 @@ verify_*.py
 
 # Per-application private configuration, databases and logs
 runtime/
+
+# Permanent delivery verifier (not a temporary verification script)
+!scripts/ops/verify_release.py
