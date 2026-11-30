@@ -9,7 +9,7 @@
 | 历史 Web 后台 | 兼容保留 | [`apps/legacy_web/bidmonitor_legacy_web`](apps/legacy_web/bidmonitor_legacy_web) | 旧入口 `server/app.py`，默认 8080 |
 | 未经维护的原始 1.7 | 只读归档 | [`v1.7-original`](https://github.com/zhiqianzheng/BidMonitor-AI/tree/v1.7-original) 标签 | 单独克隆归档标签运行 |
 
-## 企业交付候选版 2.1.1
+## 企业交付候选版 2.1.2
 
 工作台已加入强制登录、管理员/成员/只读权限、操作审计、连续采集、全文检索及备份恢复工具。客户环境签收状态见[上线复核报告](docs/ACCEPTANCE.md)。首次使用需初始化管理员，不存在默认密码。企业单实例的安装、升级、监控和验收见 [交付与运维手册](docs/DELIVERY.md)；部署依赖见 `deploy/requirements.lock`。旧桌面应用的入口和私有数据目录保持独立。
 

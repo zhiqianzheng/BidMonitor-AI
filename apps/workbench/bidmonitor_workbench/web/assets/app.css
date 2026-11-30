@@ -13,3 +13,6 @@
 .source-coverage{margin:18px 0;overflow-x:auto}.source-coverage summary{cursor:pointer;font-weight:600;padding:10px 0}.coverage-table{width:100%;border-collapse:collapse;margin-top:12px;font-size:12px;white-space:nowrap}.coverage-table th,.coverage-table td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line)}.coverage-table th{background:var(--bg)}#sourceImportForm{display:grid;gap:12px;margin-top:16px}.project-meta a{overflow-wrap:anywhere}
 
 .source-scope-hint{margin-top:12px;padding:10px 12px;border-radius:7px;background:var(--light);color:#315ca4;font-size:12px;line-height:1.7}
+
+.service-uptime { margin-bottom: 5px; color: #52627a; font-size: 13px; line-height: 1.5; }
+.service-uptime [role="timer"] { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }

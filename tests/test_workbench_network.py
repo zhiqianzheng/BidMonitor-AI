@@ -16,7 +16,7 @@ class NetworkTests(unittest.TestCase):
             with TestClient(app) as client:
                 status = client.get('/api/collection/status')
                 self.assertEqual(status.status_code, 200)
-                self.assertEqual(set(status.json()), {'collection', 'schedule'})
+                self.assertEqual(set(status.json()), {'collection', 'schedule', 'uptime_seconds'})
                 self.assertLess(len(status.content), 2000)
                 response = client.get('/api/meta?compact=true&include_sources=true', headers={'Accept-Encoding':'gzip'})
                 self.assertEqual(response.headers.get('content-encoding'), 'gzip')

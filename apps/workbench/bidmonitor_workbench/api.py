@@ -179,6 +179,7 @@ class UserUpdateInput(Input):
 
 
 def create_app(db_path=None, security=None):
+    started_at = time.monotonic()
     deployment = deployment_mode()
 
     def workspace_page(filename):
@@ -424,6 +425,11 @@ def create_app(db_path=None, security=None):
             return JSONResponse({'app':'bidmonitor-workbench','ready':False},status_code=503)
         return {"app": "bidmonitor-workbench", "version": VERSION, "deployment": deployment, "ready":True}
 
+    @app.get("/api/collection/status")
+    def collection_status():
+        return {"collection": collector.snapshot(), "schedule": collector.schedule_snapshot(),
+                "uptime_seconds": int(time.monotonic() - started_at)}
+
     @app.get("/api/meta")
     def meta(compact: bool = False, include_sources: bool = False):
         sources = cached('sources',30,collector.sources) if include_sources else []
@@ -432,7 +438,7 @@ def create_app(db_path=None, security=None):
                       'status', 'enabled', 'stored_count', 'coverage', 'url', 'scope',
                       'message', 'last_attempt', 'last_success', 'retry_at', 'evidence_url', 'feed_url'}
             sources = [{k: v for k, v in source.items() if k in fields} for source in sources]
-        return cached('meta',15,store.meta) | {"collection": collector.snapshot(), "schedule": collector.schedule_snapshot(), "source_config": SOURCE,
+        return cached('meta',15,store.meta) | collection_status() | {"source_config": SOURCE,
                                "source_configs": sources, "source_sectors": SECTORS, "source_industry_sectors": INDUSTRY_SOURCE_SECTORS, "scope": "all_industries",
                                "timezone": str(datetime.now().astimezone().tzinfo)}
 
@@ -446,10 +452,6 @@ def create_app(db_path=None, security=None):
         if not industry and not sector:
             return None
         return collector.source_scope(industry, sector)
-
-    @app.get("/api/collection/status")
-    def collection_status():
-        return {"collection": collector.snapshot(), "schedule": collector.schedule_snapshot()}
 
     @app.get("/api/projects")
     def search(q: str = Query("", max_length=300), region: str = "", notice_type: list[str] | None = Query(None, max_length=100),

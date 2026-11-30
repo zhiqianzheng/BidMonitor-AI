@@ -125,8 +125,27 @@ $('#noticeType').addEventListener('keydown', e => {
 });
 
 let lastMetaRefresh = 0;
+let serviceUptimeTimer;
+function syncServiceUptime(seconds) {
+  clearInterval(serviceUptimeTimer);
+  const label = $('#serviceUptime');
+  label.hidden = !Number.isFinite(seconds) || seconds < 0;
+  if (label.hidden) return;
+  const receivedAt = performance.now();
+  const value = $('#serviceUptimeValue');
+  function render() {
+    const total = Math.floor(seconds + (performance.now() - receivedAt) / 1000);
+    const days = Math.floor(total / 86400);
+    const hours = Math.floor(total / 3600) % 24;
+    const minutes = Math.floor(total / 60) % 60;
+    value.textContent = (days ? `${days} 天 ` : '') + `${hours} 小时 ${minutes} 分 ${total % 60} 秒`;
+  }
+  render();
+  serviceUptimeTimer = setInterval(render, 1000);
+}
 async function refreshMeta() {
-  const meta = await api('/api/meta?compact=true&include_sources=false');
+  const {uptime_seconds, ...meta} = await api('/api/meta?compact=true&include_sources=false');
+  syncServiceUptime(uptime_seconds);
   meta.source_configs = state.meta?.source_configs || [];
   lastMetaRefresh = Date.now();
   const unchanged = JSON.stringify(meta) === JSON.stringify(state.meta);
@@ -351,7 +370,8 @@ async function poll() {
     if (!state.meta || Date.now() - lastMetaRefresh > 60000) {
       await refreshMeta();
     } else {
-      const status = await api('/api/collection/status');
+      const {uptime_seconds, ...status} = await api('/api/collection/status');
+      syncServiceUptime(uptime_seconds);
       Object.assign(state.meta, status);
       state.running = status.collection.running;
       $('#collectionStatus').textContent = status.collection.message;
@@ -362,7 +382,7 @@ async function poll() {
       applyPermissions();
     }
     if (wasRunning && !state.running) { await refreshLists(); toast(state.meta.collection.message, state.meta.collection.failures > 0); }
-  } catch { /* Retry on the next poll without clearing results or forms. */ }
+  } catch { syncServiceUptime(null); }
   finally { setTimeout(poll,5000); }
 }
 (async () => {

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BidMonitor · 招标与销售线索工作台</title>
-  <link rel="stylesheet" href="/assets/app.css?v=refine-keyword-1"><script src="/assets/app.js?v=2.1.1" defer></script>
+  <link rel="stylesheet" href="/assets/app.css?v=uptime-1"><script src="/assets/app.js?v=uptime-1" defer></script>
 <link rel="stylesheet" href="/assets/account.css?v=2.1.1"></head>
 <body data-role="viewer">
   <aside class="sidebar">
@@ -22,7 +22,7 @@
     <main>
       <!-- deployment-notice -->
       <section class="page active" id="page-search">
-        <div class="page-heading"><div><div class="eyebrow">DISCOVER OPPORTUNITIES</div><h1>找到值得跟进的项目</h1><p>全行业 · 工程 / 货物 / 服务 · 保留标题、原始链接和发布时间，排除中标成交信息。</p></div><button class="button primary" id="collectButton">↻ 采集最新公告</button></div>
+        <div class="page-heading"><div><div class="service-uptime" id="serviceUptime" title="从后台服务最近一次启动开始计算" hidden>服务已运行 <span id="serviceUptimeValue" role="timer"></span></div><h1>找到值得跟进的项目</h1><p>全行业 · 工程 / 货物 / 服务 · 保留标题、原始链接和发布时间，排除中标成交信息。</p></div><button class="button primary" id="collectButton">↻ 采集最新公告</button></div>
         <div class="stats" id="stats"></div>
         <form class="search-box" id="searchForm">
           <div class="search-line"><span class="search-symbol">⌕</span><input id="query" name="q" aria-label="搜索关键词" placeholder="搜索公告标题，多个词用空格分隔" maxlength="300"><select id="scope" aria-label="搜索范围"><option value="title">只搜标题</option></select><button class="button primary" type="submit">搜索标讯</button></div>
