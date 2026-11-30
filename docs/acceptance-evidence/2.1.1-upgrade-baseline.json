@@ -1,0 +1,69 @@
+{
+  "environment": {
+    "python": "3.12.16",
+    "sqlite": "3.53.1",
+    "logical_cpus": 12
+  },
+  "checks": [
+    {
+      "path": "/api/meta?compact=true&include_sources=false",
+      "status": 200,
+      "seconds": 0.6618,
+      "wire_bytes": 51217,
+      "decoded_bytes": 191895,
+      "embedded_sources": 0
+    },
+    {
+      "path": "/api/projects?limit=20",
+      "status": 200,
+      "seconds": 0.0416,
+      "wire_bytes": 2954,
+      "decoded_bytes": 13190,
+      "total": 247050
+    },
+    {
+      "path": "/api/projects?q=服务器&limit=20",
+      "status": 200,
+      "seconds": 0.0382,
+      "wire_bytes": 3641,
+      "decoded_bytes": 13412,
+      "total": 640
+    },
+    {
+      "path": "/api/sources?summary=true",
+      "status": 200,
+      "seconds": 1.126,
+      "wire_bytes": 1039323,
+      "decoded_bytes": 6000917
+    },
+    {
+      "path": "/api/collection/status",
+      "status": 200,
+      "seconds": 0.0118,
+      "wire_bytes": 597,
+      "decoded_bytes": 597,
+      "running": true,
+      "continuous": true
+    },
+    {
+      "path": "/api/admin/health",
+      "status": 200,
+      "seconds": 0.0283,
+      "wire_bytes": 833,
+      "decoded_bytes": 1612
+    }
+  ],
+  "version": "2.1.0",
+  "deployment": "unspecified",
+  "anonymous_business_access": 401,
+  "concurrent_search": {
+    "concurrency": 10,
+    "requests": 30,
+    "p50_seconds": 0.078,
+    "p95_seconds": 0.1313,
+    "max_seconds": 0.1351,
+    "errors": 0
+  },
+  "request_limits": "Authenticated admin benchmark; no business writes or source collection requests issued.",
+  "performance_gate": "passed"
+}

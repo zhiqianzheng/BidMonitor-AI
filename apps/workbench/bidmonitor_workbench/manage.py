@@ -7,6 +7,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -70,38 +71,94 @@ def backup(destination, databases, retention=0):
         raise
 
 
-def verify_snapshot(snapshot):
-    root=Path(snapshot).resolve()
+def _snapshot_manifest(root):
     manifest=json.loads((root/'manifest.json').read_text())
     if manifest.get('format')!=1 or set(manifest.get('files',{}))!={'bids.db','security.db'}:
         raise ValueError('不支持的备份格式')
-    for name,info in manifest['files'].items():
-        target=root/name
-        if target.is_symlink() or not target.is_file() or digest(target)!=info['sha256']:
-            raise ValueError(f'备份校验失败：{name}')
-        with sqlite3.connect('file:'+str(target)+'?mode=ro',uri=True) as db:
-            if db.execute('PRAGMA quick_check').fetchone()[0]!='ok':
-                raise ValueError(f'数据库完整性检查失败：{name}')
     return manifest
 
 
+def _verify_database(path, info):
+    if path.is_symlink() or not path.is_file() or digest(path) != info['sha256']:
+        raise ValueError(f'备份校验失败：{path.name}')
+    # Snapshot files are self-contained. Verification must not create WAL sidecars.
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+        if db.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+            raise ValueError(f'数据库完整性检查失败：{path.name}')
+
+
+def verify_snapshot(snapshot):
+    root = Path(snapshot).resolve()
+    manifest = _snapshot_manifest(root)
+    for name, info in manifest['files'].items():
+        _verify_database(root / name, info)
+    return manifest
+
+
+def _publish_restore(staged, target):
+    """Atomically publish a complete directory, even if an empty target appears concurrently."""
+    if os.name == 'nt':
+        os.rename(staged, target)  # Windows rename refuses existing destinations.
+        return
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if hasattr(libc, 'renameat2'):
+        # AT_FDCWD and RENAME_NOREPLACE on Linux.
+        result = libc.renameat2(-100, os.fsencode(staged), -100, os.fsencode(target), 1)
+    elif hasattr(libc, 'renamex_np'):
+        # RENAME_EXCL on macOS.
+        result = libc.renamex_np(os.fsencode(staged), os.fsencode(target), 4)
+    else:
+        raise OSError('此系统不支持原子发布到未占用的恢复目录')
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(target))
+
+
+def _sync_directory(path):
+    if os.name != 'nt':
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
 def restore(snapshot,destination):
-    verify_snapshot(snapshot)
-    target=Path(destination).resolve()
-    if target.exists():
-        raise ValueError('恢复目录必须不存在，禁止覆盖现有运行数据')
-    target.mkdir(parents=True,mode=0o700)
-    try:
-        data=target/'data';data.mkdir(mode=0o700)
-        for name in ('bids.db','security.db'):
-            shutil.copyfile(Path(snapshot)/name,data/name);os.chmod(data/name,0o600)
-        with sqlite3.connect(data/'security.db') as db:
+    source = Path(snapshot).resolve()
+    manifest = _snapshot_manifest(source)
+    destination = Path(destination)
+    target = destination.parent.resolve() / destination.name
+    occupied = '恢复目录必须不存在，禁止覆盖现有运行数据'
+    if os.path.lexists(target):
+        raise ValueError(occupied)
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix='.restore-', dir=target.parent) as staging:
+        staged = Path(staging) / 'workbench'
+        staged.mkdir(mode=0o700)
+        data = staged / 'data'
+        data.mkdir(mode=0o700)
+        for name, info in manifest['files'].items():
+            origin = source / name
+            if origin.is_symlink() or not origin.is_file():
+                raise ValueError(f'备份校验失败：{name}')
+            copied = data / name
+            shutil.copyfile(origin, copied, follow_symlinks=False)
+            _verify_database(copied, info)
+            os.chmod(copied, 0o600)
+        with closing(sqlite3.connect(data / 'security.db')) as db, db:
             db.execute('DELETE FROM sessions')
-        return target
-    except Exception:
-        # Only remove the new directory created by this operation.
-        shutil.rmtree(target)
-        raise
+        for name in manifest['files']:
+            with (data / name).open('rb+') as stream:
+                os.fsync(stream.fileno())
+        _sync_directory(data)
+        _sync_directory(staged)
+        try:
+            _publish_restore(staged, target)
+        except FileExistsError as error:
+            raise ValueError(occupied) from error
+        _sync_directory(target.parent)
+    return target
 
 
 def main():

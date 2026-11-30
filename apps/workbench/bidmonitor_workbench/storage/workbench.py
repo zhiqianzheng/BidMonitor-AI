@@ -15,6 +15,13 @@ from ..source_policy import excluded_aggregator_url
 
 
 STAGES = ("待评估", "已认领", "已联系", "准备投标", "已投标", "成交", "失标", "放弃")
+EDITABLE_PROJECT_FIELDS = ("title", "source", "region", "notice_type", "published_at", "deadline",
+                           "budget", "purchaser", "agency", "project_no", "content", "industry", "category")
+
+
+def project_revision(row):
+    values = [row[field] for field in EDITABLE_PROJECT_FIELDS]
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
 def now():
@@ -252,10 +259,12 @@ class WorkbenchStore:
 
     def project(self, key):
         with self.connection() as db:
+            db.execute("BEGIN")
             row = db.execute("SELECT * FROM projects WHERE id=?", (key,)).fetchone()
             if not row:
                 return None
             result = dict(row)
+            result["edit_revision"] = project_revision(row)
             result.update(availability_fields(result, datetime.now(timezone.utc)))
             result['collected_sources'] = [r[0] for r in db.execute('''
                 SELECT s.search_name FROM project_sources ps JOIN workbench_sources s ON s.id=ps.source_id
@@ -302,14 +311,24 @@ class WorkbenchStore:
                        (key, "加入线索池" + ("，负责人：" + owner if owner else "，待分配"), "system", timestamp))
         return key, True
 
-    def edit_project(self, key, data):
-        allowed = {"title", "source", "region", "notice_type", "published_at", "deadline", "budget",
-                   "purchaser", "agency", "project_no", "content", "industry", "category"}
-        updates = {k: v for k, v in data.items() if k in allowed}
-        updates.update(detail_status="ready" if data.get("content") else "pending", updated_at=now())
+    def edit_project(self, key, data, expected_revision=None):
         with self.connection() as db:
-            db.execute("UPDATE projects SET " + ",".join(k + "=?" for k in updates) + " WHERE id=?",
-                       (*updates.values(), key))
+            db.execute("BEGIN IMMEDIATE")
+            old = db.execute("SELECT * FROM projects WHERE id=?", (key,)).fetchone()
+            if not old:
+                raise KeyError(key)
+            if expected_revision is not None and project_revision(old) != expected_revision:
+                raise ConflictError("此项目已被更新，请重新打开后再保存")
+            if "url" in data and data["url"] != old["url"]:
+                raise ValueError("已录入项目的原文链接不可修改")
+            updates = {field: data[field] for field in EDITABLE_PROJECT_FIELDS
+                       if field in data and old[field] != data[field]}
+            if updates:
+                if "content" in updates:
+                    updates["detail_status"] = "ready" if updates["content"] else "pending"
+                updates["updated_at"] = now()
+                db.execute("UPDATE projects SET " + ",".join(k + "=?" for k in updates) + " WHERE id=?",
+                           (*updates.values(), key))
         return self.project(key)
 
     def update_lead(self, key, data, version):

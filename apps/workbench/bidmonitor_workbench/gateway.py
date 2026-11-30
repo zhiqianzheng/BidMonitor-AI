@@ -13,12 +13,14 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
+from .deployment import deployment_mode, workspace_markup
 
 HOP={'host','connection','keep-alive','transfer-encoding','content-length','accept-encoding',
      'forwarded','x-forwarded-host','x-forwarded-proto','x-forwarded-for','server','date','content-encoding'}
 
 
 def create_gateway(public_origin,upstream='http://127.0.0.1:8765',transport=None):
+    deployment = deployment_mode()
     public=urlsplit(public_origin)
     target=urlsplit(upstream)
     if public.scheme!='https' or not public.netloc or public.path or public.query or public.fragment or public.username:
@@ -55,7 +57,14 @@ def create_gateway(public_origin,upstream='http://127.0.0.1:8765',transport=None
         response_headers={k:v for k,v in result.headers.items() if k.lower() not in HOP}
         response_headers['Strict-Transport-Security']='max-age=15552000'
         response_headers['Permissions-Policy']='camera=(), microphone=(), geolocation=()'
-        return Response(result.content,status_code=result.status_code,headers=response_headers)
+        content = result.content
+        if (deployment == 'demo' and request.method == 'GET' and path in ('/', '/login')
+                and result.status_code == 200 and result.headers.get('content-type','').startswith('text/html')):
+            content = workspace_markup(result.text, deployment).encode('utf-8')
+            response_headers.pop('etag', None)
+            response_headers.pop('last-modified', None)
+            response_headers['cache-control'] = 'no-store'
+        return Response(content,status_code=result.status_code,headers=response_headers)
     app=Starlette(routes=[Route('/{path:path}',proxy,methods=['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS'])],lifespan=lifespan)
     app.add_middleware(GZipMiddleware,minimum_size=1000,compresslevel=3)
     return app

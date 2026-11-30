@@ -33,7 +33,7 @@
    python3 deploy/install_native.py --public-origin https://bids.example.com
    ```
 
-   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.1.0`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
+   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.1.1`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
 3. 安装器按锁定版本和包哈希安装依赖，备份已有数据、执行添加式数据库迁移，并安装主服务、网关、备份和监控定时器。同版本目录不会被覆盖。
 4. 将域名解析到服务器，配置 HTTPS 入口。`deploy/Caddyfile` 提供 Caddy 示例，将 HTTPS 请求转发至 `127.0.0.1:18768`。配置中的域名必须与 `BIDMONITOR_PUBLIC_ORIGIN` 完全一致。不要把 8765 或 18768 端口直接开放到公网。TLS 入口由部署方配置，不会擅自覆盖已有的反向代理或其他网站。
 5. 执行下文验收，再邀请真实用户登录。正式服务应使用专用服务器；本机 Tailscale 体验地址不提供生产可用性承诺。
@@ -54,6 +54,10 @@ python -m apps.workbench.bidmonitor_workbench.manage restore /var/backups/bidmon
 
 本地快照不能防止整机/磁盘丢失。部署方应指定独立存储或异地备份目的地，并按数据保密要求配置访问及加密。交付工具不会在未配置目标时向外发送客户数据。
 
+## 公网体验环境
+
+设置 `BIDMONITOR_DEPLOYMENT=demo` 后，登录页和工作台会显示公网体验提示。网关亦支持此设置，可在采集进程运行期间单独切换。客户正式实例使用独立数据目录及新建账号库。公开演示中的联系人、笔记和账号会由该实例成员共享，体验时请只浏览公开资料。如需迁移公告，请单独核对业务数据和使用范围。
+
 ## 监控与运维
 
 ```bash
@@ -62,7 +66,7 @@ systemctl list-timers 'bidmonitor-*'
 journalctl -u bidmonitor -u bidmonitor-monitor -u bidmonitor-backup
 ```
 
-应用每 30 秒更新私有心跳，每分钟检查服务可达、心跳是否过期、采集是否超过 20 分钟不推进、剩余磁盘是否不足 1 GB、26 小时内是否存在完整备份。异常监控返回非零状态并写入系统日志，可接入部署方现有监控。最终部署验收完成后，执行 `python -m apps.workbench.bidmonitor_workbench.ops --begin-observation --backup-root /var/backups/bidmonitor` 开始一次 72 小时稳定性观察。该命令不会覆盖已有观察起点，维护期间的原始日志仍保留。监控结果同时保存在私有的 `monitor-history.jsonl` 中，可通过 `python -m apps.workbench.bidmonitor_workbench.ops --report-only` 查看 72 小时观察结果；时间不足、样本缺失或检查失败都不会标为通过。该观察不替代来源质量验收或外部网络可用性监控。外部短信/邮件/webhook 默认未启用，不会自动发消息。
+应用每 30 秒更新私有心跳，每分钟检查服务可达、心跳是否过期、采集是否超过 20 分钟不推进、剩余磁盘是否不足 1 GB、运行版本、调度线程，以及 26 小时内双库备份的实际文件大小和清单完成时间。异常监控返回非零状态并写入系统日志，可接入部署方现有监控。最终部署验收完成后，执行 `python -m apps.workbench.bidmonitor_workbench.ops --begin-observation --backup-root /var/backups/bidmonitor` 开始一次 72 小时稳定性观察。每版使用独立的 commissioning 文件，观察起点按实际启动时间计算，维护期间的原始日志仍保留。监控结果同时保存在私有的 `monitor-history.jsonl` 中，可通过 `python -m apps.workbench.bidmonitor_workbench.ops --report-only` 查看 72 小时观察结果；时间不足、样本缺失或检查失败都不会标为通过。该观察不替代来源质量验收或外部网络可用性监控。要求持续采集的实例可对监控服务设置 `BIDMONITOR_REQUIRE_CONTINUOUS=1`，采集配置被关闭时检查即失败。外部通知需部署方接入。
 
 访问日志记录请求 ID、方法、接口路径、状态和耗时；不记录查询参数和请求正文。应用文件日志按 10 MB 轮转，保留 5 份。审计库记录登录、账号操作和业务写入。审计属于实例内可追溯记录，不宣称具备外部防篡改存证能力。
 
@@ -70,9 +74,9 @@ journalctl -u bidmonitor -u bidmonitor-monitor -u bidmonitor-backup
 
 ## 升级与回退
 
-每个版本使用独立代码及虚拟环境，依赖在 `deploy/requirements.lock` 中锁定并附带哈希。升级前生成完整备份，停机后运行迁移；索引首次创建需要时间。切换 `current` 后启动服务。安装器保存 `previous` 指向上一版本，并在安装异常时尝试恢复原代码链接。
+每个版本使用独立代码及虚拟环境，依赖在 `deploy/requirements.lock` 中锁定并附带哈希。升级前生成完整备份，停机后运行迁移；索引首次创建需要时间。切换 `current` 后启动服务。安装器核对新版本就绪状态，保留 previous 链接，并在激活失败时尝试恢复原服务定义和旧进程。现有实例若自定义了存储路径，需核对备份及迁移目标后制定相应的切换步骤。
 
-本轮迁移添加列、索引、触发器和全文检索表，不删除公告、线索及跟进记录。回退代码前必须确认旧版本兼容新数据库中的触发器及函数。无法确认时，将升级前备份恢复到新目录，再切换代码和数据配置。不要直接覆盖现有库。
+从早于 2.1 的版本迁移会添加列、索引、触发器和全文检索表，不删除公告、线索及跟进记录。回退代码前必须确认旧版本兼容新数据库中的触发器及函数。无法确认时，将升级前备份恢复到新目录，再切换代码和数据配置。不要直接覆盖现有库。
 
 ## 上线验收门槛
 

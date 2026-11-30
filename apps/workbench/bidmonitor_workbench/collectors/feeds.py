@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit, urldefrag
 
 import requests
-from .transport import public_session
+from .transport import SourceConnectionCooldown, public_session
 from bs4 import BeautifulSoup
 
 from .detail import fetch_page, public_url, normalized_date, MAX_BYTES
@@ -60,6 +60,8 @@ def public_json(url, data=None, json_data=None, content_type=None, decoder=None,
             if b'aliyun_waf_' in content or b'captcha' in content[:1000].lower() and b'<html' in content[:1000].lower():
                 raise FeedUnavailable('原站返回安全验证页，需在原站人工查看', 'blocked')
             return json.loads(decoder(bytes(content)) if decoder else content)
+    except SourceConnectionCooldown as error:
+        raise FeedUnavailable(str(error)) from None
     except requests.RequestException as error:
         raise FeedUnavailable(f'接口访问失败：{type(error).__name__}') from None
     except (ValueError, UnicodeError) as error:

@@ -1,6 +1,8 @@
 """Build a content-addressed source delivery; never include runtime or credentials."""
 import hashlib
 import json
+import os
+import subprocess
 import gzip
 import tarfile
 from pathlib import Path
@@ -16,6 +18,14 @@ def build(destination):
     for directory in ('apps/workbench','deploy','docs','tests','scripts','.github'):
         files.extend(p for p in (ROOT/directory).rglob('*') if p.is_file() and not p.is_symlink() and '__pycache__' not in p.parts and (p.suffix in ('.py','.txt','.md','.json','.in','.lock','.service','.timer','.example','.css','.js','.html','.yml','.yaml') or p.name=='Caddyfile'))
     files.extend(ROOT/p for p in ('apps/__init__.py','README.md','run_workbench.py','scripts/build_release.py'))
+    manifest_path = ROOT / 'RELEASE-MANIFEST.json'
+    if (ROOT / '.git').exists():
+        tracked = subprocess.check_output(['git', 'ls-files', '--cached', '-z'], cwd=ROOT)
+        included = {os.fsdecode(path) for path in tracked.split(b'\0') if path}
+        files = [path for path in files if path.relative_to(ROOT).as_posix() in included]
+    elif manifest_path.exists():
+        included = json.loads(manifest_path.read_text())['files']
+        files = [path for path in files if path.relative_to(ROOT).as_posix() in included]
     files=sorted(set(files))
     manifest={'version':VERSION,'files':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
     destination=Path(destination);destination.mkdir(parents=True,exist_ok=True)

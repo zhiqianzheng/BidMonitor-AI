@@ -9,8 +9,9 @@ from datetime import datetime
 from urllib.parse import urljoin, urlsplit, parse_qs, urlencode
 
 import requests
-from .transport import public_session, is_public_address
+from .transport import SourceConnectionCooldown, public_session, is_public_address
 from bs4 import BeautifulSoup, NavigableString, Tag, Comment, Doctype, Declaration, ProcessingInstruction
+from bs4.dammit import EncodingDetector, UnicodeDammit
 
 _browser_lock = threading.Lock()
 MAX_BYTES = 5 * 1024 * 1024
@@ -51,6 +52,21 @@ def browser_page(url):
             driver.quit()
 
 
+def decode_html(body, charset):
+    def html_codec(name):
+        return 'gb18030' if name.lower().replace('-', '') in ('gb2312', 'gbk') else name
+
+    if charset and charset.lower() != 'iso-8859-1':
+        try:
+            return body.decode(html_codec(charset), errors='replace')
+        except (LookupError, ValueError):
+            # Some publishers send invalid charset names such as "utf-8,gbk".
+            pass
+    declared = EncodingDetector.find_declared_encoding(body, is_html=True)
+    candidates = [html_codec(declared)] if declared else []
+    return UnicodeDammit(body, known_definite_encodings=candidates, is_html=True).unicode_markup or ''
+
+
 def fetch_page(url, *, session=None, data=None):
     current = public_url(url)
     try:
@@ -86,17 +102,20 @@ def fetch_page(url, *, session=None, data=None):
                     body = b"".join(chunks)
                     if national_html and not re.match(br'\s*<!doctype html|\s*<html', body[:100], re.I):
                         raise ValueError('来源未返回公告网页，请打开原文核对')
-                    encoding = response.encoding
-                    if not encoding or encoding.lower() == "iso-8859-1":
-                        encoding = BeautifulSoup(body, "html.parser").original_encoding or "utf-8"
-                    if encoding.lower().replace('-', '') in ('gb2312', 'gbk'):
-                        encoding = 'gb18030'
-                    html = body.decode(encoding, errors="replace")
+                    html = decode_html(body, response.encoding)
                     check_html_limit(html)
                     return html, current
             raise ValueError("来源重定向过多")
+    except SourceConnectionCooldown as error:
+        raise ValueError(str(error)) from None
+    except requests.HTTPError as error:
+        raise ValueError(f"来源返回 HTTP {error.response.status_code}，请核对原文地址") from None
+    except requests.Timeout:
+        raise ValueError("来源连接或读取超时，请稍后重试") from None
+    except requests.ConnectionError:
+        raise ValueError("无法与来源建立或维持连接，请稍后重试") from None
     except requests.RequestException:
-        raise ValueError("来源访问失败或超时，请稍后重试，也可直接打开原文") from None
+        raise ValueError("来源请求失败，请稍后重试") from None
 
 
 def check_html_limit(html):

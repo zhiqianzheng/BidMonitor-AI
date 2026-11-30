@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -34,6 +34,7 @@ from .collectors.sectors import SECTORS, INDUSTRY_SOURCE_SECTORS, matches_indust
 from .collectors.collection import CollectionService
 from .collectors.feeds import collect_source
 
+from .deployment import deployment_mode, workspace_markup
 from .version import VERSION
 from .security import SecurityStore, COOKIE, SESSION_SECONDS, RequestBodyLimitMiddleware
 from .paths import database_path, runtime_home
@@ -83,6 +84,18 @@ class ProjectInput(Input):
     def valid_date(cls, value):
         if value:
             datetime.fromisoformat(value)
+        return value
+
+
+class ProjectEditInput(ProjectInput):
+    title: str | None = Field(default=None, min_length=4, max_length=500)
+    expected_revision: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+
+    @field_validator("title")
+    @classmethod
+    def valid_edit_title(cls, value):
+        if value is None:
+            raise ValueError("项目标题不可清空")
         return value
 
 
@@ -166,6 +179,12 @@ class UserUpdateInput(Input):
 
 
 def create_app(db_path=None, security=None):
+    deployment = deployment_mode()
+
+    def workspace_page(filename):
+        markup = (WEB / filename).read_text(encoding="utf-8")
+        return HTMLResponse(workspace_markup(markup, deployment), headers={"Cache-Control": "no-store"})
+
     @asynccontextmanager
     async def lifespan(app):
         collector.open()
@@ -175,10 +194,13 @@ def create_app(db_path=None, security=None):
             directory = Path(store.db_path).parent
             while not monitor_stop.is_set():
                 job = collector.snapshot()
+                schedule = collector.schedule_snapshot()
                 progress = (job.get('started_at'), job.get('completed'))
                 if progress != previous or not job['running']:
                     previous, advanced = progress, time.monotonic()
                 payload = {'at':time.time(),'disk_free_bytes':shutil.disk_usage(directory).free,
+                           'scheduler_alive':bool(collector.scheduler and collector.scheduler.is_alive()),
+                           'continuous_enabled':bool(schedule['enabled'] and schedule['continuous']),
                            'collection':job,'collection_stalled':job['running'] and time.monotonic()-advanced>1200}
                 try:
                     temporary = directory / 'health.json.tmp'
@@ -312,7 +334,7 @@ def create_app(db_path=None, security=None):
 
     @app.get('/login')
     def login_page():
-        return FileResponse(WEB / 'login.html', headers={'Cache-Control':'no-store'})
+        return workspace_page("login.html")
 
     @app.post('/api/auth/login')
     async def login(request: Request, body: LoginInput):
@@ -369,7 +391,7 @@ def create_app(db_path=None, security=None):
     async def update_user(key: int,body: UserUpdateInput):
         if not auth:
             raise HTTPException(400,'请提供账号启用状态')
-        auth.update_user(key,body.active,body.role)
+        await run_in_threadpool(auth.update_user,key,body.active,body.role)
         return {'saved':True}
 
     @app.get('/api/admin/audit')
@@ -391,7 +413,7 @@ def create_app(db_path=None, security=None):
 
     @app.get("/")
     def index():
-        return FileResponse(WEB / "index.html", headers={"Cache-Control":"no-store"})
+        return workspace_page("index.html")
 
     @app.get("/api/health")
     def health():
@@ -400,7 +422,7 @@ def create_app(db_path=None, security=None):
                 db.execute('SELECT key FROM workbench_settings LIMIT 1').fetchone()
         except Exception:
             return JSONResponse({'app':'bidmonitor-workbench','ready':False},status_code=503)
-        return {"app": "bidmonitor-workbench", "version": VERSION, "ready":True}
+        return {"app": "bidmonitor-workbench", "version": VERSION, "deployment": deployment, "ready":True}
 
     @app.get("/api/meta")
     def meta(compact: bool = False, include_sources: bool = False):
@@ -476,9 +498,9 @@ def create_app(db_path=None, security=None):
         return get_project(key)
 
     @app.patch("/api/projects/{key}")
-    def edit_project(key: str, body: ProjectInput):
-        get_project(key)
-        return {"project": store.edit_project(key, body.model_dump()), "created": False}
+    def edit_project(key: str, body: ProjectEditInput):
+        changes = body.model_dump(exclude_unset=True, exclude={"expected_revision"})
+        return {"project": store.edit_project(key, changes, body.expected_revision), "created": False}
 
     @app.post("/api/projects/{key}/detail")
     def refresh_detail(key: str):
@@ -497,7 +519,7 @@ def create_app(db_path=None, security=None):
 
     @app.patch("/api/leads/{key}")
     def edit_lead(key: str, body: LeadInput):
-        return store.update_lead(key, body.model_dump(exclude={"version"}), body.version)
+        return store.update_lead(key, body.model_dump(exclude_unset=True, exclude={"version"}), body.version)
 
     @app.post("/api/leads/{key}/notes", status_code=201)
     def add_note(key: str, body: NoteInput):

@@ -36,3 +36,11 @@ class GatewayTests(unittest.TestCase):
     def test_upstream_failure_becomes_502(self):
         def handler(request):raise httpx.ConnectError('offline')
         with self.client(handler) as client:self.assertEqual(client.get('/').status_code,502)
+
+    def test_demo_gateway_marks_older_and_newer_pages_once(self):
+        from unittest.mock import patch
+        with patch.dict('os.environ', {'BIDMONITOR_DEPLOYMENT':'demo'}):
+            for body in ('<main class="login-card">登录</main>', '<main><p data-bidmonitor-demo>登录</p></main>'):
+                with self.client(lambda req:httpx.Response(200,html=body)) as client:
+                    self.assertEqual(client.get('/login').text.count('data-bidmonitor-demo'),1)
+                    self.assertEqual(client.get('/api/projects').text,body)

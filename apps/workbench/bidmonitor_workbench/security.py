@@ -143,10 +143,14 @@ class SecurityStore:
     def change_password(self, user_id, old_password, new_password):
         with self.connection() as db:
             user = db.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone()
-            if not user or not password_matches(old_password, user['password_hash']):
+            if not user or not user['active'] or not password_matches(old_password, user['password_hash']):
                 raise ValueError('当前密码不正确')
             encoded = password_hash(new_password)
-            db.execute('UPDATE users SET password_hash=? WHERE id=?', (encoded,user_id))
+            # A concurrent administrator reset can commit while scrypt is running.
+            changed = db.execute('UPDATE users SET password_hash=? WHERE id=? AND active=1 AND password_hash=?',
+                                 (encoded, user_id, user['password_hash'])).rowcount
+            if changed != 1:
+                raise ValueError('账号状态或密码已更新，请重新登录')
             db.execute('DELETE FROM sessions WHERE user_id=?', (user_id,))
 
     def update_user(self, key, active, role):

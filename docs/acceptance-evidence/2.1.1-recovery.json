@@ -1,0 +1,19 @@
+{
+  "snapshot": "snapshot-20261130T000309624669Z",
+  "counts": {
+    "bids.db": {
+      "projects": 1016574,
+      "leads": 0,
+      "lead_notes": 0,
+      "workbench_sources": 60207,
+      "project_sources": 12785083
+    },
+    "security.db": {
+      "users": 1,
+      "audit_events": 21
+    }
+  },
+  "foreign_keys_ok": true,
+  "sessions_revoked": true,
+  "seconds": 108.7
+}

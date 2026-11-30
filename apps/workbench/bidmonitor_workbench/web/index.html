@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BidMonitor · 招标与销售线索工作台</title>
-  <link rel="stylesheet" href="/assets/app.css?v=refine-keyword-1"><script src="/assets/app.js?v=production-2" defer></script>
-<link rel="stylesheet" href="/assets/account.css?v=production-1"></head>
+  <link rel="stylesheet" href="/assets/app.css?v=refine-keyword-1"><script src="/assets/app.js?v=2.1.1" defer></script>
+<link rel="stylesheet" href="/assets/account.css?v=2.1.1"></head>
 <body data-role="viewer">
   <aside class="sidebar">
     <a class="brand" href="#search"><span class="brand-mark">B<span>·</span></span><span>BidMonitor<small>招标与销售线索</small></span></a>
@@ -15,11 +15,12 @@
       <a href="#leads" data-page="leads"><span class="nav-icon">▤</span>线索跟进<span class="nav-count" id="navLeads">0</span></a>
       <a href="#settings" data-page="settings"><span class="nav-icon">⚙</span>数据与成员</a>
     </nav>
-    <div class="sidebar-bottom"><span class="live-dot"></span> 数据保存在本机<small>先发现机会，再推进成交。</small></div>
+    <div class="sidebar-bottom"><span class="live-dot"></span> 数据保存在团队工作台<small>先发现机会，再推进成交。</small></div>
   </aside>
   <div class="app-shell">
     <header class="topbar"><div><span class="muted">工作空间</span><span class="slash">/</span><span id="breadcrumb">标讯搜索</span></div><div class="top-actions"><span class="local-badge">TEAM WORKSPACE</span><div class="account-actions"><span id="accountName"></span><button id="accountButton" class="text-button">账号</button><button id="logoutButton" class="text-button">退出</button></div></div></header>
     <main>
+      <!-- deployment-notice -->
       <section class="page active" id="page-search">
         <div class="page-heading"><div><div class="eyebrow">DISCOVER OPPORTUNITIES</div><h1>找到值得跟进的项目</h1><p>全行业 · 工程 / 货物 / 服务 · 保留标题、原始链接和发布时间，排除中标成交信息。</p></div><button class="button primary" id="collectButton">↻ 采集最新公告</button></div>
         <div class="stats" id="stats"></div>

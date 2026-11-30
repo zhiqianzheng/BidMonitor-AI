@@ -29,6 +29,57 @@ class OperationsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'校验失败'):restore(snapshot,root/'should-not-exist')
             self.assertFalse((root/'should-not-exist').exists())
 
+    def test_restore_rejects_damaged_copy_without_publishing(self):
+        import shutil
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            WorkbenchStore(root/'bids.db')
+            SecurityStore(root/'security.db')
+            snapshot = backup(root/'backups', {name: root/name for name in ('bids.db', 'security.db')})
+            destination = root/'restored'
+            copyfile = shutil.copyfile
+
+            def damaged_copy(origin, copy, **kwargs):
+                self.assertFalse(destination.exists())
+                copyfile(origin, copy, **kwargs)
+                if origin.name == 'security.db':
+                    with copy.open('ab') as stream:
+                        stream.write(b'interrupted copy')
+
+            with patch('apps.workbench.bidmonitor_workbench.manage.shutil.copyfile', side_effect=damaged_copy):
+                with self.assertRaisesRegex(ValueError, '校验失败'):
+                    restore(snapshot, destination)
+            self.assertFalse(destination.exists())
+            self.assertEqual(list(root.glob('.restore-*')), [])
+            verify_snapshot(snapshot)
+
+    def test_restore_preserves_competing_empty_directory_and_dangling_link(self):
+        from unittest.mock import patch
+        from apps.workbench.bidmonitor_workbench.manage import _publish_restore
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            WorkbenchStore(root/'bids.db')
+            SecurityStore(root/'security.db')
+            snapshot = backup(root/'backups', {name: root/name for name in ('bids.db', 'security.db')})
+            destination = root/'recovered'
+
+            def claim_then_publish(staged, target):
+                target.mkdir()
+                _publish_restore(staged, target)
+
+            with patch('apps.workbench.bidmonitor_workbench.manage._publish_restore', side_effect=claim_then_publish):
+                with self.assertRaisesRegex(ValueError, '禁止覆盖'):
+                    restore(snapshot, destination)
+            self.assertEqual(list(destination.iterdir()), [])
+            self.assertEqual(list(root.glob('.restore-*')), [])
+            link = root/'reserved-link'
+            link.symlink_to(root/'missing-target', target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, '禁止覆盖'):
+                restore(snapshot, link)
+            self.assertTrue(link.is_symlink())
+            self.assertFalse((root/'missing-target').exists())
+
     def test_search_index_tracks_edits_and_policy_visibility(self):
         with tempfile.TemporaryDirectory() as folder:
             store=WorkbenchStore(Path(folder)/'bids.db')

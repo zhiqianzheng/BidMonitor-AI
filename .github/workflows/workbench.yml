@@ -16,3 +16,64 @@ jobs:
       - run: python -m unittest discover -s tests -q
       - run: node --check apps/workbench/bidmonitor_workbench/web/assets/app.js
       - run: python scripts/build_release.py --destination dist
+      - name: Install and verify the native systemd release on the runner
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          (cd dist && sha256sum --check --strict BidMonitor-Enterprise-*.tar.gz.sha256)
+          archives=(dist/BidMonitor-Enterprise-*.tar.gz)
+          test "${#archives[@]}" -eq 1
+          tar -xzf "${archives[0]}" -C "$scratch"
+          releases=("$scratch"/BidMonitor-Enterprise-*)
+          openssl rand -hex 32 > "$scratch/bootstrap-password"
+
+          # Use the system interpreter. The service has ProtectHome=yes.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3.12-venv
+          openssl rand -hex 2 > "$scratch/rejected-password"
+          if sudo /usr/bin/python3.12 -I -B "${releases[0]}/deploy/install_native.py" \
+            --public-origin https://bidmonitor-ci.invalid \
+            --admin-username ciadmin --admin-password-file "$scratch/rejected-password" > "$scratch/rejected.log" 2>&1; then
+            exit 1
+          fi
+          grep -Fq '密码须为' "$scratch/rejected.log"
+          sudo /usr/bin/python3.12 -I -B "${releases[0]}/deploy/install_native.py" \
+            --public-origin https://bidmonitor-ci.invalid \
+            --admin-username ciadmin --admin-password-file "$scratch/bootstrap-password"
+
+          for unit in bidmonitor.service bidmonitor-gateway.service bidmonitor-backup.timer bidmonitor-monitor.timer; do
+            systemctl is-active --quiet "$unit"
+            systemctl is-enabled --quiet "$unit"
+          done
+          test "$(systemctl show -p User --value bidmonitor.service)" = bidmonitor
+          sudo -u bidmonitor test -x /opt/bidmonitor/current/.venv/bin/python
+          sudo -u bidmonitor -- /opt/bidmonitor/current/.venv/bin/python -I -m pip check
+          sudo -u bidmonitor -- /opt/bidmonitor/current/.venv/bin/python -I -c \
+            'import sys, fastapi, uvicorn, httpx, requests, bs4, pydantic_core, _cffi_backend; from cryptography.hazmat.bindings import _rust; from lxml import etree; assert sys.version_info[:2] == (3, 12)'
+          sudo -u bidmonitor test ! -w /opt/bidmonitor/current/run_workbench.py
+          for directory in /var/lib/bidmonitor /var/lib/bidmonitor/data /var/backups/bidmonitor; do
+            test "$(sudo stat -c '%U:%G %a' "$directory")" = 'bidmonitor:bidmonitor 700'
+          done
+          for file in /var/lib/bidmonitor/data/security.db /var/lib/bidmonitor/data/bids.db; do
+            test "$(sudo stat -c '%U:%G %a' "$file")" = 'bidmonitor:bidmonitor 600'
+          done
+
+          curl --noproxy '*' --fail --silent --show-error --retry 5 --retry-connrefused \
+            --header 'Host: bidmonitor-ci.invalid' http://127.0.0.1:18768/api/health > "$scratch/health.json"
+          python - "$scratch/health.json" "${releases[0]}/RELEASE-MANIFEST.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          health, manifest = [json.loads(Path(name).read_text()) for name in sys.argv[1:]]
+          assert health.get('ready') is True and health.get('version') == manifest['version']
+          PY
+          snapshot="$(sudo find /var/backups/bidmonitor -mindepth 1 -maxdepth 1 -type d -name 'snapshot-*' -print -quit)"
+          test -n "$snapshot"
+          cd /opt/bidmonitor/current
+          sudo -u bidmonitor -- .venv/bin/python -B -c \
+            "from deploy.install_native import check_native_unit_storage; from pathlib import Path; check_native_unit_storage(Path('/etc/bidmonitor/workbench.env'))"
+          sudo -u bidmonitor -- .venv/bin/python -B -m apps.workbench.bidmonitor_workbench.manage verify-backup "$snapshot"

@@ -74,6 +74,62 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/auth/me').status_code,401)
         self.assertEqual(self.client.post('/api/auth/login',json={'username':'admin','password':PASSWORD}).status_code,401)
 
+    def test_password_change_preserves_a_newer_reset(self):
+        from apps.workbench.bidmonitor_workbench.security import password_hash
+        user = self.security.users()[0]
+        user_password = 'member-choice-password'
+        reset_password = 'new-reset-test-password'
+
+        def finish_hash_after_reset(value):
+            if value == user_password:
+                self.security.reset_password(user['username'], reset_password)
+            return password_hash(value)
+
+        with patch('apps.workbench.bidmonitor_workbench.security.password_hash', side_effect=finish_hash_after_reset):
+            with self.assertRaisesRegex(ValueError, '已更新'):
+                self.security.change_password(user['id'], PASSWORD, user_password)
+        authenticated, error = self.security.authenticate(user['username'], reset_password, 'local-test')
+        self.assertIsNone(error)
+        self.assertEqual(authenticated['user']['id'], user['id'])
+
+    def test_business_edits_preserve_omitted_fields_and_reject_stale_form(self):
+        headers = self.login('member')
+        original = dict(title='设备维修服务采购公告', content='原公告正文', budget='50 万元',
+                        deadline='2027-02-10', purchaser='采购单位', project_no='P-001',
+                        published_at='2027-01-02T15:22:48+08:00')
+        created = self.client.post('/api/projects', json=original, headers=headers)
+        self.assertEqual(created.status_code, 201)
+        project = created.json()['project']
+        path = '/api/projects/' + project['id']
+        update = {'title': '设备维护服务采购公告', 'expected_revision': project['edit_revision']}
+        saved = self.client.patch(path, json=update, headers=headers)
+        self.assertEqual(saved.status_code, 200)
+        result = saved.json()['project']
+        for field in original.keys() - {'title'}:
+            self.assertEqual(result[field], original[field])
+        self.assertEqual(result['detail_status'], 'ready')
+        self.assertNotEqual(result['edit_revision'], project['edit_revision'])
+        stale = self.client.patch(path, json={**update, 'title': '旧表单修改采购公告'}, headers=headers)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.client.get(path).json()['title'], update['title'])
+        other_field = self.client.patch(path, json={'budget': '80 万元'}, headers=headers)
+        self.assertEqual(other_field.status_code, 200)
+        self.assertEqual(other_field.json()['project']['title'], update['title'])
+        self.assertEqual(other_field.json()['project']['budget'], '80 万元')
+        for invalid_title in (None, '', '短'):
+            self.assertEqual(self.client.patch(path, json={'title': invalid_title}, headers=headers).status_code, 422)
+
+        lead = self.client.post(path + '/lead', json={}, headers=headers).json()['project']['lead']
+        lead_path = '/api/leads/' + lead['id']
+        new_lead = self.client.patch(lead_path, json={'stage': '已联系', 'version': lead['version'],
+                                     'contact_name': '采购联系人', 'priority': '重要'}, headers=headers)
+        self.assertEqual(new_lead.status_code, 200)
+        followup = self.client.patch(lead_path, json={'stage': '准备投标', 'version': new_lead.json()['lead']['version']},
+                                     headers=headers)
+        self.assertEqual(followup.status_code, 200)
+        self.assertEqual(followup.json()['lead']['contact_name'], '采购联系人')
+        self.assertEqual(followup.json()['lead']['priority'], '重要')
+
     def test_last_admin_and_account_revocation(self):
         csrf=self.login()
         user=self.security.users()[0]

@@ -1,0 +1,71 @@
+{
+  "environment": {
+    "python": "3.12.16",
+    "sqlite": "3.53.1",
+    "logical_cpus": 12
+  },
+  "checks": [
+    {
+      "path": "/api/meta?compact=true&include_sources=false",
+      "status": 200,
+      "seconds": 0.4251,
+      "wire_bytes": 51336,
+      "decoded_bytes": 191212,
+      "embedded_sources": 0
+    },
+    {
+      "path": "/api/projects?limit=20",
+      "status": 200,
+      "seconds": 0.0338,
+      "wire_bytes": 2954,
+      "decoded_bytes": 13190,
+      "total": 246996
+    },
+    {
+      "path": "/api/projects?q=服务器&limit=20",
+      "status": 200,
+      "seconds": 0.0328,
+      "wire_bytes": 3642,
+      "decoded_bytes": 13412,
+      "total": 640
+    },
+    {
+      "path": "/api/sources?summary=true",
+      "status": 200,
+      "seconds": 0.7519,
+      "wire_bytes": 1039329,
+      "decoded_bytes": 6000939
+    },
+    {
+      "path": "/api/collection/status",
+      "status": 200,
+      "seconds": 0.0091,
+      "wire_bytes": 614,
+      "decoded_bytes": 614,
+      "running": false,
+      "continuous": true
+    },
+    {
+      "path": "/api/admin/health",
+      "status": 200,
+      "seconds": 0.0291,
+      "wire_bytes": 869,
+      "decoded_bytes": 1677
+    }
+  ],
+  "version": "2.1.1",
+  "deployment": "demo",
+  "anonymous_business_access": 401,
+  "concurrent_search": {
+    "concurrency": 10,
+    "requests": 30,
+    "p50_seconds": 0.0635,
+    "p95_seconds": 0.1011,
+    "max_seconds": 0.1013,
+    "errors": 0
+  },
+  "request_limits": "Authenticated admin benchmark; no business writes or source collection requests issued.",
+  "performance_gate": "passed",
+  "scope": "packaged release on a restored real snapshot over loopback; collector disabled only in the isolated copy",
+  "snapshot": "snapshot-20261130T000309624669Z"
+}

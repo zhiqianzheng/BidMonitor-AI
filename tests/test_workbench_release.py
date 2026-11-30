@@ -1,3 +1,4 @@
+from apps.workbench.bidmonitor_workbench.version import VERSION
 import importlib.util
 import hashlib
 import tarfile
@@ -23,6 +24,25 @@ class ReleaseTests(unittest.TestCase):
             spec=importlib.util.spec_from_file_location('verify_release',ROOT/'scripts'/'ops'/'verify_release.py')
             verifier=importlib.util.module_from_spec(spec);spec.loader.exec_module(verifier)
             unpacked=next((root/'unpacked').iterdir())
-            self.assertEqual(verifier.verify(unpacked),'2.1.0')
+            self.assertEqual(verifier.verify(unpacked),VERSION)
             (unpacked/'run_workbench.py').write_text('# modified')
             with self.assertRaises(ValueError):verifier.verify(unpacked)
+
+    def test_local_untracked_notes_do_not_enter_release(self):
+        import subprocess
+        from unittest.mock import patch
+        from scripts import build_release
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subprocess.run(['git','init','-q',str(root)],check=True)
+            for path in ('apps/__init__.py','README.md','run_workbench.py','scripts/build_release.py'):
+                dest = root/path
+                dest.parent.mkdir(parents=True,exist_ok=True)
+                dest.touch()
+            subprocess.run(['git','add','.'],cwd=root,check=True)
+            (root/'docs').mkdir()
+            (root/'docs'/'local-notes.json').write_text('{}')
+            with patch.object(build_release,'ROOT',root):
+                archive = build_release.build(root/'dist')
+            with tarfile.open(archive) as output:
+                self.assertFalse(any(n.endswith('local-notes.json') for n in output.getnames()))
