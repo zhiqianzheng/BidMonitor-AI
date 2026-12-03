@@ -35,12 +35,25 @@
    python3 deploy/install_native.py --public-origin https://bids.example.com
    ```
 
-   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.1.3`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
+   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.1.5`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
 3. 安装器按锁定版本和包哈希安装依赖，备份已有数据、执行添加式数据库迁移，并安装主服务、网关、备份和监控定时器。同版本目录不会被覆盖。
 4. 将域名解析到服务器，配置 HTTPS 入口。`deploy/Caddyfile` 提供 Caddy 示例，将 HTTPS 请求转发至 `127.0.0.1:18768`。配置中的域名必须与 `BIDMONITOR_PUBLIC_ORIGIN` 完全一致。不要把 8765 或 18768 端口直接开放到公网。TLS 入口由部署方配置，不会擅自覆盖已有的反向代理或其他网站。
 5. 执行下文验收，再邀请真实用户登录。正式服务应使用专用服务器；本机 Tailscale 体验地址不提供生产可用性承诺。
 
 密码和会话库为独立的 `security.db`。业务数据库和账号库均在私有数据目录，不纳入源码包。服务具有只读系统/代码目录、受限可写数据目录、独立临时目录和资源限制。
+
+## 客户公告预览
+
+从发布目录运行 `python -m apps.workbench.bidmonitor_workbench.customer_preview`。客户服务默认监听 `127.0.0.1:18771`。沿用原实例的 `BIDMONITOR_WORKBENCH_HOME` 或指定 `BIDMONITOR_DB` 指向业务库，客户服务通过只读连接展示采集公告。团队管理入口独立运行。平台所在地使用来源登记资料；只能确认省份时显示省份，无法确认时显示“待核实”。
+
+默认仅提供预览。在受控运营环境开通按条人工核款，可另设 `BIDMONITOR_CUSTOMER_ACCESS_DB` 指向私有目录中的独立 SQLite 文件，再启动客户服务。客户用原浏览器取得申请号。运营人员向收款方核实实收后，在本机执行以下命令，授权该浏览器访问这一条公告原文。清除浏览器数据或换设备后需重新核对申请。申请号用于工作人员查找申请。此流程不发起收款。应将独立授权库纳入相应备份。
+
+```sh
+python -m apps.workbench.bidmonitor_workbench.customer_receipts \
+    --database /var/lib/bidmonitor-customer/access.db confirm 实际申请号 --payment-verified
+```
+
+公网部署时设置 `BIDMONITOR_PUBLIC_ORIGIN` 为客户 HTTPS 源地址。按路径提供预览时使用 `BIDMONITOR_CUSTOMER_PREFIX=/notices`。付费客户环境应仅向客户开放预览服务，团队后台供运营人员通过私有入口使用。
 
 ## 采集中断后的恢复
 

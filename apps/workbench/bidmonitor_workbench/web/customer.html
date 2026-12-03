@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>采购公告 · BidMonitor</title>
+  <link rel="stylesheet" href="$base/customer.css">
+</head>
+<body>
+  <header><div class="wrap brand"><span aria-hidden="true">B</span> BidMonitor</div></header>
+  <main class="wrap">
+    <h1>采购公告</h1>
+    <form class="search" action="$base/" method="get" role="search">
+      <label for="q">搜索公告标题</label>
+      <div><input type="search" name="q" id="q" value="$query" maxlength="100"><button>搜索</button></div>
+    </form>
+    <table><thead><tr><th scope="col">公告标题</th><th scope="col">平台所在地</th><th scope="col">公告原文</th></tr></thead>
+      <tbody>$rows</tbody>
+    </table>
+    <nav aria-label="公告分页">$navigation</nav>
+  </main>
+</body>
+</html>

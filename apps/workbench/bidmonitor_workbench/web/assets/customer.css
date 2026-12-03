@@ -1,0 +1,24 @@
+:root { color-scheme:light; font:16px/1.6 "Inter","PingFang SC","Microsoft YaHei",sans-serif; color:#1c3142; background:#f5f7fa }
+* { box-sizing:border-box }
+body { margin:0 }
+.wrap { width:min(1100px, 94%); margin:0 auto }
+header { background:white; border-bottom:1px solid #d6dfe6 }
+.brand { display:flex; align-items:center; gap:.6rem; min-height:4rem; font-weight:750 }
+.brand span { display:grid; place-items:center; width:2rem; height:2rem; color:white; background:#2255b6; border-radius:.5rem }
+main { padding-block:1.5rem 2.5rem }
+h1 { margin:0 0 1rem; font-size:clamp(1.6rem, 3vw, 2.35rem) }
+.search { margin:0 0 1.2rem }
+label { display:block; margin-bottom:.35rem; font-weight:600 }
+.search div { display:flex; gap:.5rem; max-width:42rem }
+input, button { font:inherit; border-radius:.35rem; padding:.5rem .85rem }
+input { border:1px solid #99a9b6; flex:1; min-width:0 }
+button { background:#2255b6; color:white; border:0; cursor:pointer }
+table { width:100%; border-collapse:collapse; background:white; border:1px solid #dce3e9 }
+th, td { text-align:left; padding:.85rem 1rem; border-bottom:1px solid #e2e7ed; overflow-wrap:anywhere }
+th { background:#eaf0f6; font-weight:650 }
+th:first-child { width:64% }
+td:last-child { white-space:nowrap }
+nav { display:flex; justify-content:flex-end; align-items:center; flex-wrap:wrap; gap:1rem; margin-top:1rem }
+nav a, td a, main>a { color:#174899; text-underline-offset:.2em }
+.muted { color:#506474 }
+@media(max-width:650px) { body { font-size:.92rem } th,td { padding:.65rem .5rem } th:first-child { width:51% } }
