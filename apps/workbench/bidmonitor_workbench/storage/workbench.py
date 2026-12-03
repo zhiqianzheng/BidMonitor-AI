@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urldefrag, urlsplit
@@ -85,6 +85,11 @@ class WorkbenchStore:
                     status TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
                     message TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS collection_queue (
+                    round_id TEXT NOT NULL, source_id TEXT NOT NULL, wave INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT '', added INTEGER NOT NULL DEFAULT 0,
+                    candidates TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(round_id,source_id)
+                );
                 CREATE TABLE IF NOT EXISTS workbench_sources (
                     id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,
                     search_name TEXT NOT NULL DEFAULT '',
@@ -123,13 +128,14 @@ class WorkbenchStore:
         db.create_function("is_result_notice", 2, is_result_notice, deterministic=True)
         db.create_function("excluded_aggregator_url", 1, excluded_aggregator_url, deterministic=True)
         db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA synchronous=FULL")
         try:
             with db:
                 yield db
         finally:
             db.close()
 
-    def upsert_project(self, data, preserve_source=False):
+    def upsert_project(self, data, preserve_source=False, *, source_id=None, round_id=None):
         url = data.get("url", "").strip()
         # Hash routers encode the actual announcement identity in the fragment.
         if not urlsplit(url).fragment.startswith(('/', '!/')):
@@ -165,6 +171,11 @@ class WorkbenchStore:
                 values['category'] = data.get('category') or suggest_category(values['title'])
                 db.execute("INSERT INTO projects (" + ",".join(values) + ") VALUES (" +
                            ",".join("?" for _ in values) + ")", tuple(values.values()))
+            if source_id is not None:
+                db.execute('INSERT OR IGNORE INTO project_sources VALUES (?,?)', (source_id, key))
+                if round_id is not None and old is None:
+                    db.execute('UPDATE collection_queue SET added=added+1 WHERE round_id=? AND source_id=?',
+                               (round_id, source_id))
         return key, old is None
 
     def archive_bid(self, bid):
@@ -406,17 +417,17 @@ class WorkbenchStore:
         with self.connection() as db:
             db.execute("INSERT OR IGNORE INTO members(name) VALUES (?)", (name,))
 
-    def setting(self, key, default=None):
-        with self.connection() as db:
+    def setting(self, key, default=None, *, db=None):
+        with (self.connection() if db is None else nullcontext(db)) as db:
             row = db.execute("SELECT value FROM workbench_settings WHERE key=?", (key,)).fetchone()
             return json.loads(row[0]) if row else default
 
-    def set_setting(self, key, value):
-        with self.connection() as db:
+    def set_setting(self, key, value, *, db=None):
+        with (self.connection() if db is None else nullcontext(db)) as db:
             db.execute("INSERT INTO workbench_settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                        (key, json.dumps(value)))
 
-    def record_run(self, source, status, count, message):
-        with self.connection() as db:
+    def record_run(self, source, status, count, message, *, db=None):
+        with (self.connection() if db is None else nullcontext(db)) as db:
             db.execute("INSERT INTO collection_runs(source,status,count,message,created_at) VALUES (?,?,?,?,?)",
                        (source, status, count, message[:500], now()))

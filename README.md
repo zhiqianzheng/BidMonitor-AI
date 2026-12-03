@@ -9,7 +9,7 @@
 | 历史 Web 后台 | 兼容保留 | [`apps/legacy_web/bidmonitor_legacy_web`](apps/legacy_web/bidmonitor_legacy_web) | 旧入口 `server/app.py`，默认 8080 |
 | 未经维护的原始 1.7 | 只读归档 | [`v1.7-original`](https://github.com/zhiqianzheng/BidMonitor-AI/tree/v1.7-original) 标签 | 单独克隆归档标签运行 |
 
-## 企业交付候选版 2.1.2
+## 企业交付候选版 2.1.3
 
 工作台已加入强制登录、管理员/成员/只读权限、操作审计、连续采集、全文检索及备份恢复工具。客户环境签收状态见[上线复核报告](docs/ACCEPTANCE.md)。首次使用需初始化管理员，不存在默认密码。企业单实例的安装、升级、监控和验收见 [交付与运维手册](docs/DELIVERY.md)；部署依赖见 `deploy/requirements.lock`。旧桌面应用的入口和私有数据目录保持独立。
 
@@ -96,6 +96,8 @@ python -m apps.workbench.bidmonitor_workbench.manage init-admin --username admin
 历史 Web 后台：旧 `server/start.sh`、`server/setup.sh` 和服务文件继续指向兼容入口，运行的是历史 8080 后台，**不会启动 8765 团队工作台**。`server/README.md` 和 `server/DEPLOY.md` 是这套历史服务的资料。新开发和新部署应先选择所需应用，不要混用历史后台说明。
 
 ## 工作台来源库与覆盖验证
+
+连续采集会把已入库的公告和本轮来源进度保存在工作台的本地数据库。服务重启后会继续处理本轮未完成的来源。关机期间暂停采集，开机后由已启用的后台服务接续。详见[交付与运维手册的采集恢复说明](docs/DELIVERY.md#采集中断后的恢复)。
 
 来源不按行业限制：包含全国、省市公共资源及政府采购、央企国企、市场化交易平台、代理机构、高校科研、医疗、金融、交通、能源、制造、农业、服务业等入口。跨行业目录保存在 `apps/workbench/bidmonitor_workbench/collectors/extra_sources.json`，每条保留网址出处。集团首页属于待识别入口，不能算已接通采购列表。辅助行业分类、网站数、频道数、实际入库数据、待适配及受限状态在“数据与成员”分别展示；同站跨行业会重复出现在行业统计中。
 
