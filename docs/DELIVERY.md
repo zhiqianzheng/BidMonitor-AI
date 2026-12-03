@@ -35,7 +35,7 @@
    python3 deploy/install_native.py --public-origin https://bids.example.com
    ```
 
-   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.1.6`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
+   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.1.7`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
 3. 安装器按锁定版本和包哈希安装依赖，备份已有数据、执行添加式数据库迁移，并安装主服务、网关、备份和监控定时器。同版本目录不会被覆盖。
 4. 将域名解析到服务器，配置 HTTPS 入口。`deploy/Caddyfile` 提供 Caddy 示例，将 HTTPS 请求转发至 `127.0.0.1:18768`。配置中的域名必须与 `BIDMONITOR_PUBLIC_ORIGIN` 完全一致。不要把 8765 或 18768 端口直接开放到公网。TLS 入口由部署方配置，不会擅自覆盖已有的反向代理或其他网站。
 5. 执行下文验收，再邀请真实用户登录。正式服务应使用专用服务器；本机 Tailscale 体验地址不提供生产可用性承诺。
@@ -54,7 +54,7 @@ python -m apps.workbench.bidmonitor_workbench.priority_collector --state /var/li
 python -m apps.workbench.bidmonitor_workbench.priority_audit --database /var/lib/bidmonitor/data/bids.db --state /var/lib/bidmonitor-priority/pilot.db --config apps/workbench/bidmonitor_workbench/collectors/priority_channels.json --output /var/lib/bidmonitor-priority/audits
 ```
 
-每个栏目的目标间隔为 5～15 分钟，首次从 10 分钟起步。近期有新的首页公告时缩短间隔，连续安静时逐步延长。遇到排队、限流、错误或主任务正访问同站时，实际间隔会延长。通用列表识别工程类澄清、修改等公告，并保留结果类过滤。固定栏目首次最多读 3 页建立基线，后续查新遇到集中发布时最多读 9 页。每天加深一次检查，未完成的分页留待后续轮次。部分网站支持条件 GET，返回 304 时可沿用已验证的首页正文继续检查后续页。
+每个栏目的目标间隔为 5～15 分钟，首次从 10 分钟起步。近期有新的首页公告时缩短间隔，连续安静时逐步延长。遇到排队、限流、错误或主任务正访问同站时，实际间隔会延长。通用列表识别工程类澄清、修改等公告，并保留结果类过滤。只有能识别官网公开分页入口的栏目才会翻页。首次最多读 3 页建立基线，后续查新每次最多读 9 页，每天安排一次更深的复查，未完成的分页留待后续轮次。运行报告逐栏标出分页范围。需要动态表单而尚未适配的栏目仅复查首页，在两次检查之间滑出首页的公告可能遗漏。部分网站支持条件 GET，返回 304 时可沿用已验证的首页正文继续检查后续页。
 
 每个栏目有一条独立的核对规则，从官网首页提取最多 10 条公开的标题、日期和原文链接。定期运行 `priority_audit` 会取最近一小时的官网样本，到业务库逐条核对，生成已收录原文、同标题同日待核实和未匹配三个计数。官网禁止缓存或使用与会话有关的响应时，只留提取出的公告条目。缺少样本或页面结构改变会单列为核对失败。
 

@@ -88,6 +88,49 @@ class IncrementalListingTests(unittest.TestCase):
         self.assertEqual(calls, [paged(i) for i in (1, 2, 8)])
         self.assertEqual(fourth['coverage'], 'window')
 
+    def test_static_next_labels_and_literal_beijing_navigation(self):
+        for control, following in (
+                ('<a class="next" href="list2.htm"><span>下一页&gt;&gt;</span></a>', 'list2.htm'),
+                ("""<a href="###" onclick="location.href=encodeURI('index_2.html');">下一页</a>""", 'index_2.html')):
+            with self.subTest(control=control):
+                next_url = 'https://procurement.example/engineering/' + following
+                result, calls = poll({paged(1): listing([1], navigation=control), next_url: listing([2])})
+                self.assertEqual(calls, [paged(1), next_url])
+                self.assertEqual(result['pagination_scope'], 'linked')
+                self.assertEqual(result['checkpoint']['listing_v1']['pagination_scope'], 'linked')
+                self.assertEqual(len(result['first_page_urls']), 1)
+
+    def test_unfollowable_controls_do_not_change_success_or_imply_full_coverage(self):
+        for control, scope in (
+                ("""<input title="下一页" id="nextpage" onclick="submitSplitPage('2')">""", 'head_only'),
+                ("""<a href="#" onclick="location.href=encodeURI('../other/index_2.html');">下一页</a>""", 'head_only'),
+                ("""<a href="#" onclick="location.href=encodeURI('//other.example/index_2.html');">下一页</a>""", 'head_only'),
+                ("""<a href="#" onclick="location.href=encodeURI('index_2.html');doMore()">下一页</a>""", 'head_only'),
+                ('<a class="next" href="/another/list2.htm">下一页&gt;&gt;</a>', 'head_only'),
+                ('<input title="下一页" class="btn-next-disabled">', 'unknown'),
+                ('', 'unknown'),
+                ('''<span class="p_pages"><span class="p_first_d">首页</span><span class="p_no_d">1</span>
+                    <span class="p_next_d">下页</span><span class="p_last_d">尾页</span></span>''', 'single_page')):
+            with self.subTest(control=control):
+                result, calls = poll({paged(1): listing([1], navigation=control)})
+                self.assertEqual(calls, [paged(1)])
+                self.assertFalse(result['warnings'])
+                self.assertEqual(result['pagination_scope'], scope)
+                self.assertEqual(result['checkpoint']['listing_v1']['pagination_scope'], scope)
+        result = collect_source(dict(CHANNEL, pagination_hint='head_only'), ImmediateStop(), pages=3,
+                                html_fetch=lambda url: (listing([1], navigation='<div id="pager"></div>'), url))
+        self.assertEqual(result['pagination_scope'], 'head_only')
+
+    def test_verified_public_next_page_takes_precedence_over_fallback_scope(self):
+        def verified(soup, url):
+            return paged(2) if url == paged(1) else ''
+        pages = {paged(1): listing([1]), paged(2): listing([2])}
+        with patch('apps.workbench.bidmonitor_workbench.collectors.incremental.public_next_page', verified):
+            result = collect_source(dict(CHANNEL, pagination_hint='head_only'), ImmediateStop(), pages=3,
+                                    html_fetch=lambda url: (pages[url], url))
+        self.assertEqual(result['pages_read'], 2)
+        self.assertEqual(result['checkpoint']['listing_v1']['pagination_scope'], 'linked')
+
     def test_periodic_deeper_recheck_finds_a_late_insert_after_stable_head(self):
         pages = {paged(i): listing([i], paged(i+1) if i < 3 else '') for i in (1, 2, 3)}
         with patch('apps.workbench.bidmonitor_workbench.collectors.incremental.time.time', return_value=1000):

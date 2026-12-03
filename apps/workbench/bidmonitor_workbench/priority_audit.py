@@ -37,9 +37,13 @@ def list_entries(html, final, channel):
         a = item if rule['link'] == ':scope' else item.select_one(rule['link'])
         if not a or not a.get('href'):
             continue
-        url = urljoin(final, a['href'].strip())
-        parsed = urlsplit(url)
-        if parsed.scheme not in ('http', 'https') or parsed.hostname != urlsplit(final).hostname:
+        try:
+            url = urljoin(final, a['href'].strip())
+            parsed = urlsplit(url)
+        except ValueError:
+            continue
+        if (parsed.scheme not in ('http', 'https') or parsed.hostname != urlsplit(final).hostname
+                or parsed.username is not None or parsed.password is not None):
             continue
         if rule.get('detail_pattern') and not re.search(rule['detail_pattern'], parsed.path):
             continue
@@ -111,9 +115,12 @@ def write_dashboard(output, audit_result, state):
              f"90% 分位数 {stats['p90_delay_minutes']} 分钟" if samples else '暂无可计时的新公告')
     statuses = {'pending':'待查', 'success':'成功', 'error':'失败', 'partial':'部分成功',
                 'deferred':'避让或等待', 'needs_adapter':'待适配', 'blocked':'访问受限', 'empty':'窗口为空'}
+    paging = {'linked':'可沿官网入口翻页', 'head_only':'仅核查首页', 'single_page':'官网当前仅一页',
+              'unknown':'待核实'}
     body = ''.join('<tr>' + ''.join('<td>' + escape(str(v)) + '</td>' for v in (
         item['name'], statuses.get(item['status'], item['status']), local(item['last_checked']),
-        local(item['next_due']), item['interval_minutes'], item['checks'], item['message'])) + '</tr>' for item in stats['items'])
+        local(item['next_due']), item['interval_minutes'], item['checks'], paging[item['pagination_scope']],
+        item['message'])) + '</tr>' for item in stats['items'])
     issues = ''.join('<li>'+escape(i['channel']+'　'+i['reason'])+'</li>' for i in audit_result['issues'])
     html = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>重点栏目复查</title><style>body{{font:16px/1.6 system-ui,sans-serif;margin:2em auto;padding:0 1em;max-width:1120px;color:#17334a}}
@@ -125,7 +132,7 @@ section{{overflow:auto}}small{{color:#526576}}</style><h1>重点栏目复查</h1
 <a href="{escape(audit_result['csv'], quote=True)}">查看逐条核对清单（CSV）</a><ul>{issues}</ul>
 <h2>公告发布到入库</h2><p>{escape(delay)}。按试点期间新出现且有可信发布时间的公告统计，精确到日期的公告及历史补采单列。</p>
 <h2>各栏目复查情况</h2><p>共 {stats['channels']} 个栏目，累计执行 {stats['checks']} 次，其中完整成功 {stats['successful_checks']} 次。</p>
-<section><table><thead><tr><th>栏目</th><th>状态</th><th>最近检查</th><th>下次应查</th><th>目标间隔（分钟）</th><th>检查次数</th><th>说明</th></tr></thead>
+<section><table><thead><tr><th>栏目</th><th>状态</th><th>最近检查</th><th>下次应查</th><th>目标间隔（分钟）</th><th>检查次数</th><th>分页范围</th><th>说明</th></tr></thead>
 <tbody>{body}</tbody></table></section></html>"""
     publish(output / '重点栏目复查.html', lambda f: f.write(html), 'utf-8')
 

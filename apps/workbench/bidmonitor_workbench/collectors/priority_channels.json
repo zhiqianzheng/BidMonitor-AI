@@ -13,6 +13,7 @@
     },
     {
       "source_id": "site-b029ca94628a1bab6903",
+      "pagination_hint": "head_only",
       "url": "http://ggzy.zaozhuang.gov.cn/jyxx/018003/018003002/about_jyxx.html",
       "name": "枣庄公共资源交易中心 · 房屋市政工程答疑变更",
       "audit": {
@@ -24,6 +25,7 @@
     },
     {
       "source_id": "site-fe1420eecac4d24ede76",
+      "pagination_hint": "head_only",
       "url": "https://ecp.chinasalt.com.cn/zbcg/001002/moreinfo.html",
       "name": "中盐集团 · 招标变更",
       "audit": {
@@ -37,6 +39,7 @@
     },
     {
       "source_id": "site-686218b50621da4789c7",
+      "pagination_hint": "head_only",
       "url": "https://e.ytport.com:8000/scxj/market_inquiry.html",
       "name": "深圳港集团 · 市场询价",
       "audit": {

@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 
 from .feeds import FeedUnavailable
 from .generic import parse_listing
+from .public_pager import public_next_page
 
 
 def _digest(value):
@@ -28,24 +29,52 @@ def _channel_url(url, entry):
         return False
 
 
-def _next_page(soup, final):
+def _listing_pagination(soup, final, hint=None):
     links = set()
-    for anchor in soup.select('a[href]'):
-        label = anchor.get_text('', strip=True)
-        if not ('next' in anchor.get('rel', []) or re.fullmatch(r'下一页|下页|next(?: page)?', label, re.I)):
-            if label not in ('>', '›', '»'):
-                continue
-            if not anchor.find_parent(class_=re.compile(r'pag(?:e|in)|fenye|pageno', re.I)):
-                continue
-        href = anchor['href'].strip()
+    active = False
+    for control in soup.select('a, input[title], button, [aria-label], span[onclick]'):
+        labels = [control.get('aria-label', ''), control.get('title', ''), control.get_text('', strip=True)]
+        next_label = any(re.fullmatch(r'(?:下一页|下页|next(?: page)?)(?:\s*[>›»]+)?', label.strip(), re.I)
+                         for label in labels)
+        next_arrow = labels[-1] in ('>', '›', '»') and control.find_parent(class_=re.compile(r'pag(?:e|in)|fenye|pageno', re.I))
+        if not (next_label or next_arrow or 'next' in control.get('rel', [])):
+            continue
+        if any(node.has_attr('disabled') or node.get('aria-disabled') == 'true'
+               or any('disabled' in cls.lower() for cls in node.get('class', []))
+               for node in (control, control.parent)):
+            continue
+        active = True
+        href = control.get('href', '').strip()
+        if control.name == 'a' and href.startswith('#'):
+            # Read a literal relative filename used by Beijing's public pager.
+            # The basename grammar rules out external origins and other directories.
+            static = re.fullmatch(r"""\s*location\.href\s*=\s*encodeURI\(\s*(['"])(index_[1-9][0-9]{0,5}\.html)\1\s*\)\s*;?\s*""",
+                                  control.get('onclick', ''))
+            if static:
+                href = static[2]
         if not href or href.startswith('#'):
             continue
         url = urldefrag(urljoin(final, href))[0]
+        if any(re.search(r'(?:下一页|下页|next(?: page)?)\s*[>›»]+$', s.strip(), re.I) for s in labels):
+            if urljoin(url, '.') != urljoin(final, '.'):
+                continue
         if _channel_url(url, final) and url != final:
             links.add(url)
     if len(links) > 1:
         raise FeedUnavailable('栏目有多个不同的下一页入口，需核对分页范围', 'needs_adapter')
-    return next(iter(links), '')
+    if links:
+        return links.pop(), 'linked'
+    public = public_next_page(soup, final)
+    if public:
+        return public, 'linked'
+    if active or hint == 'head_only':
+        return '', 'head_only'
+    for pager in soup.select('.p_pages'):
+        page = pager.select_one('.p_no_d')
+        if (page and page.get_text(strip=True) == '1' and pager.select_one('.p_first_d')
+                and pager.select_one('.p_last_d') and pager.select_one('.p_next_d')):
+            return '', 'single_page'
+    return '', 'unknown'
 
 
 def collect_incremental(source, stop, pages, html_fetch):
@@ -67,9 +96,10 @@ def collect_incremental(source, stop, pages, html_fetch):
     cache, rows, head_urls, warnings = {}, {}, [], []
     calls = 0
     blocked, retry_after = False, 0
+    pagination_scope = 'unknown'
 
     def read(url):
-        nonlocal calls
+        nonlocal calls, pagination_scope
         if url not in cache:
             if calls and stop.wait(1):
                 return None
@@ -81,7 +111,10 @@ def collect_incremental(source, stop, pages, html_fetch):
             page_rows = list(parse_listing(soup, final, source))
             for row in page_rows:
                 rows[row['url']] = row
-            cache[url] = page_rows, _next_page(soup, final)
+            following, scope = _listing_pagination(soup, final, source.get('pagination_hint'))
+            if url == entry:
+                pagination_scope = scope
+            cache[url] = page_rows, following
         return cache[url]
 
     current = entry
@@ -165,11 +198,12 @@ def collect_incremental(source, stop, pages, html_fetch):
             warnings.append('栏目续页积压，保留原进度以便下次重查')
     first_page_urls = [row['url'] for row in cache[entry][0]] if entry in cache else []
     result = dict(rows=list(rows.values()), warnings=warnings, head_urls=head_urls,
-                  first_page_urls=first_page_urls, pages_read=calls,
+                  first_page_urls=first_page_urls, pages_read=calls, pagination_scope=pagination_scope,
                   blocked=blocked, retry_after=retry_after, empty_ok=False, list_url=entry,
                   coverage='backfill' if pending else 'window', truncated=bool(pending),
                   message=f'栏目读取 {calls} 页，识别 {len(rows)} 条公告，待续分页入口 {len(pending)} 个')
     if not stop.is_set():
         result['checkpoint'] = {'listing_v1': {'entry': entry, 'head': new_head, 'next_sweep': next_sweep,
-                                               'pending': pending, 'archives': old_pages[-128:]}}
+                                               'pending': pending, 'archives': old_pages[-128:],
+                                               'pagination_scope': pagination_scope}}
     return result

@@ -178,6 +178,7 @@ class PriorityCollector:
             raise ValueError('业务库与试点状态库必须分开')
         self.sources = directory(self.store) if sources is None else sources
         channels = configure_channels(config, self.sources)
+        self.pagination_hints = {entry['url']: entry.get('pagination_hint') for entry in config['channels']}
         self.clock_selectors = {entry['url']:entry['detail_publication_selector'] for entry in config['channels']
                                 if entry.get('detail_publication_clock') is True}
         self.siblings = defaultdict(list)
@@ -311,7 +312,8 @@ class PriorityCollector:
                 raise DeferCheck('同站访问间隔或冷却', max(1, wait))
             fetch_listing = self.cache.for_listing(url)
             source = self.sources[channel['source_id']] | dict(url=url,list_url=url,adapter='generic',
-                incremental_listing=True, checkpoint=json.loads(channel['checkpoint']))
+                incremental_listing=True, pagination_hint=self.pagination_hints[url],
+                checkpoint=json.loads(channel['checkpoint']))
             with self.db:
                 self._cool(host, start + 60)
             result = self.runner(source, stop, 3, html_fetch=fetch)
@@ -439,10 +441,12 @@ def report(state):
             return dict(delay_samples=len(delays), p50_delay_minutes=percentile(.5), p90_delay_minutes=percentile(.9),
                         observation_kinds=kinds, observed_channel_projects=sum(kinds.values()))
         items = [dict(row) for row in db.execute('''SELECT c.name,c.url,c.source_id,c.interval AS interval_minutes,
-           c.status,c.message,c.last_check,c.due,COUNT(s.url) AS checks,COALESCE(SUM(s.db_new),0) AS new_announcements
+           c.status,c.message,c.last_check,c.due,c.checkpoint,COUNT(s.url) AS checks,COALESCE(SUM(s.db_new),0) AS new_announcements
            FROM channels c LEFT JOIN checks s ON s.url=c.url WHERE c.active GROUP BY c.url ORDER BY c.name,c.url''')]
         for item in items:
             last = item.pop('last_check')
+            listing = json.loads(item.pop('checkpoint')).get('listing_v1', {})
+            item['pagination_scope'] = listing.get('pagination_scope', 'unknown')
             item.update(last_checked=iso(last) if last else None, next_due=iso(item.pop('due')))
             check = db.execute('''SELECT began,ended,status,pages,rows_seen,db_new FROM checks
                                   WHERE url=? ORDER BY ended DESC,rowid DESC LIMIT 1''',(item['url'],)).fetchone()

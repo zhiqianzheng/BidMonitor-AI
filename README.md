@@ -9,7 +9,7 @@
 | 历史 Web 后台 | 兼容保留 | [`apps/legacy_web/bidmonitor_legacy_web`](apps/legacy_web/bidmonitor_legacy_web) | 旧入口 `server/app.py`，默认 8080 |
 | 未经维护的原始 1.7 | 只读归档 | [`v1.7-original`](https://github.com/zhiqianzheng/BidMonitor-AI/tree/v1.7-original) 标签 | 单独克隆归档标签运行 |
 
-## 企业交付候选版 2.1.6
+## 企业交付候选版 2.1.7
 
 客户预览页从公告库实时读取公告标题和平台所在地。客户页面与团队管理后台使用独立入口。启动、原文访问权限和核款操作见[客户公告预览](docs/DELIVERY.md#客户公告预览)。
 
