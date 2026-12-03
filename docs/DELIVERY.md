@@ -35,12 +35,30 @@
    python3 deploy/install_native.py --public-origin https://bids.example.com
    ```
 
-   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.1.5`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
+   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.1.6`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
 3. 安装器按锁定版本和包哈希安装依赖，备份已有数据、执行添加式数据库迁移，并安装主服务、网关、备份和监控定时器。同版本目录不会被覆盖。
 4. 将域名解析到服务器，配置 HTTPS 入口。`deploy/Caddyfile` 提供 Caddy 示例，将 HTTPS 请求转发至 `127.0.0.1:18768`。配置中的域名必须与 `BIDMONITOR_PUBLIC_ORIGIN` 完全一致。不要把 8765 或 18768 端口直接开放到公网。TLS 入口由部署方配置，不会擅自覆盖已有的反向代理或其他网站。
 5. 执行下文验收，再邀请真实用户登录。正式服务应使用专用服务器；本机 Tailscale 体验地址不提供生产可用性承诺。
 
 密码和会话库为独立的 `security.db`。业务数据库和账号库均在私有数据目录，不纳入源码包。服务具有只读系统/代码目录、受限可写数据目录、独立临时目录和资源限制。
+
+## 重点栏目试点
+
+重点复查使用已核验的 20 个官网栏目，配置位于 `apps/workbench/bidmonitor_workbench/collectors/priority_channels.json`。实例需已有相应的来源登记。常规轮询继续处理原有来源。重点服务复用业务库的入库和去重逻辑，使用独立 SQLite 文件记录各栏目进度、待提交批次、复查记录和观测指标。实例暂停持续采集、停用来源或进入限流冷却后，重点服务也会避让。
+
+标准 Linux 安装后，在工作台开启持续采集，并由管理员执行 `systemctl enable --now bidmonitor-priority.service bidmonitor-priority-audit.timer` 启用试点。采集服务持续运行，核对报告每小时更新一次。以下命令用于手工运行或查看统计。
+
+```sh
+python -m apps.workbench.bidmonitor_workbench.priority_collector --database /var/lib/bidmonitor/data/bids.db --state /var/lib/bidmonitor-priority/pilot.db
+python -m apps.workbench.bidmonitor_workbench.priority_collector --state /var/lib/bidmonitor-priority/pilot.db --report
+python -m apps.workbench.bidmonitor_workbench.priority_audit --database /var/lib/bidmonitor/data/bids.db --state /var/lib/bidmonitor-priority/pilot.db --config apps/workbench/bidmonitor_workbench/collectors/priority_channels.json --output /var/lib/bidmonitor-priority/audits
+```
+
+每个栏目的目标间隔为 5～15 分钟，首次从 10 分钟起步。近期有新的首页公告时缩短间隔，连续安静时逐步延长。遇到排队、限流、错误或主任务正访问同站时，实际间隔会延长。通用列表识别工程类澄清、修改等公告，并保留结果类过滤。固定栏目首次最多读 3 页建立基线，后续查新遇到集中发布时最多读 9 页。每天加深一次检查，未完成的分页留待后续轮次。部分网站支持条件 GET，返回 304 时可沿用已验证的首页正文继续检查后续页。
+
+每个栏目有一条独立的核对规则，从官网首页提取最多 10 条公开的标题、日期和原文链接。定期运行 `priority_audit` 会取最近一小时的官网样本，到业务库逐条核对，生成已收录原文、同标题同日待核实和未匹配三个计数。官网禁止缓存或使用与会话有关的响应时，只留提取出的公告条目。缺少样本或页面结构改变会单列为核对失败。
+
+仅有可信发布时间的新增公告才参与延迟统计。深圳港集团和中盐集团的列表只显示日期，程序在首轮基线建立后，每次检查最多额外读取一篇当天首次看到的首页公告，从已核实的官网正文字段取时分。报表中另列首次基线、补采、只给出日期的公告及可计时样本数。内部报告“重点栏目复查.html”可直接在本机打开，旁边的逐条 CSV 保留原文链接。备份时将试点状态库及其旁边的 `.pages` 文件和业务库一起保存。
 
 ## 客户公告预览
 

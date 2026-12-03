@@ -49932,5 +49932,41 @@
     "auto_discovered": true,
     "discovered_from": "site-ed0f912d55f7a1ecafed",
     "catalogue_checked_at": "2026-11-16"
+  },
+  {
+    "id": "site-c906f775aabd71a5a317",
+    "name": "长江大学",
+    "url": "http://ztbgl.yangtzeu.edu.cn/",
+    "kind": "高校科研",
+    "province": "湖北",
+    "adapter": "generic",
+    "channel": "网站直采",
+    "scope": "学校招标采购网公开公告",
+    "evidence_url": "http://ztbgl.yangtzeu.edu.cn/cggg/hwl.htm",
+    "catalogue_checked_at": "2026-12-03"
+  },
+  {
+    "id": "site-d6e38d24f9eeffeed370",
+    "name": "湖北工业大学",
+    "url": "https://tend.hbut.edu.cn/index.chtml",
+    "kind": "高校科研",
+    "province": "湖北",
+    "adapter": "generic",
+    "channel": "网站直采",
+    "scope": "学校采招网公开公告",
+    "evidence_url": "https://tend.hbut.edu.cn/cggghw/index.chtml",
+    "catalogue_checked_at": "2026-12-03"
+  },
+  {
+    "id": "site-2f73e712f77e5f5f1c8f",
+    "name": "南京邮电大学",
+    "url": "https://zbb.njupt.edu.cn/",
+    "kind": "高校科研",
+    "province": "江苏",
+    "adapter": "generic",
+    "channel": "网站直采",
+    "scope": "学校采购招标管理办公室公开公告",
+    "evidence_url": "https://zbb.njupt.edu.cn/zbgghwl/index.chtml",
+    "catalogue_checked_at": "2026-12-03"
   }
 ]

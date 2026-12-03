@@ -1,0 +1,226 @@
+{
+  "channels": [
+    {
+      "source_id": "site-8f1b952e66e7dfc5281a",
+      "url": "https://zczx.ynnu.edu.cn/cggg/gcl.htm",
+      "name": "云南师范大学 · 工程采购",
+      "audit": {
+        "items": "dl.llist > dd",
+        "link": "a[href]",
+        "date": "span.date",
+        "detail_pattern": "^/info/\\d+/\\d+\\.htm$"
+      }
+    },
+    {
+      "source_id": "site-b029ca94628a1bab6903",
+      "url": "http://ggzy.zaozhuang.gov.cn/jyxx/018003/018003002/about_jyxx.html",
+      "name": "枣庄公共资源交易中心 · 房屋市政工程答疑变更",
+      "audit": {
+        "items": "#infoContent > li",
+        "link": "h2.look-tt a[href]",
+        "date": ".look-sta03",
+        "detail_pattern": "^/jyxx/018003/018003002/\\d{8}/[0-9a-f-]+\\.html$"
+      }
+    },
+    {
+      "source_id": "site-fe1420eecac4d24ede76",
+      "url": "https://ecp.chinasalt.com.cn/zbcg/001002/moreinfo.html",
+      "name": "中盐集团 · 招标变更",
+      "audit": {
+        "items": ".public-list > a.public-list-item[href]",
+        "link": ":scope",
+        "date": ".date",
+        "detail_pattern": "^/zbcg/001002/\\d{8}/[0-9a-f-]+\\.html$"
+      },
+      "detail_publication_clock": true,
+      "detail_publication_selector": ".article-sources .item"
+    },
+    {
+      "source_id": "site-686218b50621da4789c7",
+      "url": "https://e.ytport.com:8000/scxj/market_inquiry.html",
+      "name": "深圳港集团 · 市场询价",
+      "audit": {
+        "items": ".info-list > li.info-item",
+        "link": "a.info-item-main[href]",
+        "date": ".info-item-time",
+        "detail_pattern": "^/scxj/\\d{8}/[0-9a-f-]+\\.html$"
+      },
+      "detail_publication_clock": true,
+      "detail_publication_selector": ".main .about > span"
+    },
+    {
+      "source_id": "site-2e2bc6ae5e79e9460aa7",
+      "url": "https://ggzyfw.beijing.gov.cn/jyxxgcjsgzgg/index.html",
+      "name": "北京市公共资源交易服务平台 · 工程建设更正",
+      "audit": {
+        "items": "#cmsContent .article-listjy2 > li",
+        "link": "a.divtitlejy[href]",
+        "date": ".list-times1",
+        "detail_pattern": "^/jyxxgcjsgzgg/\\d{8}/\\d+\\.html$"
+      }
+    },
+    {
+      "source_id": "site-c39ad33c71763e2f08b3",
+      "url": "http://www.jihuacaigou.com:80/fcggg/index.jhtml",
+      "name": "新兴际华集团 · 非招标采购",
+      "audit": {
+        "items": ".List2 > ul > li",
+        "link": ":scope > a[href]",
+        "date": "span.Gray.Right",
+        "detail_pattern": "^/fcggg/\\d+\\.jhtml$"
+      }
+    },
+    {
+      "source_id": "site-8e2ee113d2b672da7bb8",
+      "url": "http://cgzx.hust.edu.cn/cgfscg/index.chtml",
+      "name": "华中科技大学 · 分散采购",
+      "audit": {
+        "items": "dl.llist > dd",
+        "link": "a[href]",
+        "date": "span.date",
+        "detail_pattern": "^/(?:[a-zA-Z0-9_-]+/)+\\d+\\.chtml$"
+      }
+    },
+    {
+      "source_id": "site-727184a3cfe800b73b72",
+      "url": "https://ztb.hubu.edu.cn/cggg/tycg.htm",
+      "name": "湖北大学 · 统一采购",
+      "audit": {
+        "items": ".list li[id^=line_]",
+        "link": "a[href]",
+        "detail_pattern": "^/info/\\d+/\\d+\\.htm$"
+      }
+    },
+    {
+      "source_id": "site-e55b0dd8aeb439467d04",
+      "url": "https://zbb.wtu.edu.cn/cggg/jzcg.htm",
+      "name": "武汉纺织大学 · 集中采购",
+      "audit": {
+        "items": "ul.newsList > li[id^=line_]",
+        "link": "a[href]",
+        "date": "em",
+        "detail_pattern": "^/info/\\d+/\\d+\\.htm$"
+      }
+    },
+    {
+      "source_id": "site-3bd9401a58dd799898dc",
+      "url": "https://czzx.fudan.edu.cn/hwl/list.htm",
+      "name": "复旦大学 · 货物采购",
+      "audit": {
+        "items": "#wp_news_w6 .news_list > li.news",
+        "link": ".news_title a[href]",
+        "date": ".news_meta",
+        "detail_pattern": "^(?:/[0-9a-f]{2}/[0-9a-f]{2}/c\\d+a\\d+/page\\.htm|/_redirect)$"
+      }
+    },
+    {
+      "source_id": "site-ed034490e4146784eb7f",
+      "url": "http://www.cgw.sdu.edu.cn/zb/cggg/index.chtml",
+      "name": "山东大学 · 采购公告",
+      "audit": {
+        "items": "dl.llist #datab > dd",
+        "link": "a[href]",
+        "date": "span.date",
+        "detail_pattern": "^/(?:[a-zA-Z0-9_-]+/)+\\d+\\.chtml$"
+      }
+    },
+    {
+      "source_id": "site-4bcb3b4dc372500dd353",
+      "url": "https://cggl.xtu.edu.cn/zbfzbgg/index.chtml",
+      "name": "湘潭大学 · 招标与非招标采购",
+      "audit": {
+        "items": "dl.llist > dd",
+        "link": "a[href]",
+        "date": "span.date",
+        "detail_pattern": "^/(?:[a-zA-Z0-9_-]+/)+\\d+\\.chtml$"
+      }
+    },
+    {
+      "source_id": "site-eb549404d3ac1f990c40",
+      "url": "https://cg.xidian.edu.cn/gccggg/index.chtml",
+      "name": "西安电子科技大学 · 工程采购",
+      "audit": {
+        "items": "dl.llist > dd",
+        "link": "a[href]",
+        "date": "span.date",
+        "detail_pattern": "^/(?:[a-zA-Z0-9_-]+/)+\\d+\\.chtml$"
+      }
+    },
+    {
+      "source_id": "site-c906f775aabd71a5a317",
+      "url": "http://ztbgl.yangtzeu.edu.cn/cggg/hwl.htm",
+      "name": "长江大学 · 货物采购",
+      "audit": {
+        "items": ".list li[id^=line_]",
+        "link": "a[href]",
+        "detail_pattern": "^/info/\\d+/\\d+\\.htm$"
+      }
+    },
+    {
+      "source_id": "site-c09af70f0c8abc80ad57",
+      "url": "http://zbcg.buaa.edu.cn/cggg/hw.htm",
+      "name": "北京航空航天大学 · 货物采购",
+      "audit": {
+        "items": "table.dataTable > tbody > tr",
+        "link": "td a[href]",
+        "date": "em.time",
+        "detail_pattern": "^/info/\\d+/\\d+\\.htm$"
+      }
+    },
+    {
+      "source_id": "site-69dc35bb2d51fe189eba",
+      "url": "https://zb.nju.edu.cn/cgxxhw/index.chtml",
+      "name": "南京大学 · 货物采购",
+      "audit": {
+        "items": "dl.llist > dd",
+        "link": "a[href]",
+        "date": "span.date",
+        "detail_pattern": "^/(?:[a-zA-Z0-9_-]+/)+\\d+\\.chtml$"
+      }
+    },
+    {
+      "source_id": "site-d6e38d24f9eeffeed370",
+      "url": "https://tend.hbut.edu.cn/cggghw/index.chtml",
+      "name": "湖北工业大学 · 货物招标",
+      "audit": {
+        "items": "dl.llist > dd",
+        "link": "a[href]",
+        "date": "span.date",
+        "detail_pattern": "^/(?:[a-zA-Z0-9_-]+/)+\\d+\\.chtml$"
+      }
+    },
+    {
+      "source_id": "site-71a617cb0267bad2b41b",
+      "url": "https://nkzbb.nankai.edu.cn/cghw/index.chtml",
+      "name": "南开大学 · 货物采购",
+      "audit": {
+        "items": "dl.llist #datab > dd",
+        "link": "a[href]",
+        "date": "span.date",
+        "detail_pattern": "^/(?:[a-zA-Z0-9_-]+/)+\\d+\\.chtml$"
+      }
+    },
+    {
+      "source_id": "site-81f401ad9dad1929c4d0",
+      "url": "http://zbcg.nenu.edu.cn/cgggydd.htm",
+      "name": "东北师范大学 · 采购公告",
+      "audit": {
+        "items": ".fy-list ul > li",
+        "link": "a[href]",
+        "date": "span",
+        "detail_pattern": "^/info/\\d+/\\d+\\.htm$"
+      }
+    },
+    {
+      "source_id": "site-2f73e712f77e5f5f1c8f",
+      "url": "https://zbb.njupt.edu.cn/zbgghwl/index.chtml",
+      "name": "南京邮电大学 · 货物采购",
+      "audit": {
+        "items": "dl.llist > dd",
+        "link": "a[href]",
+        "date": "span.date",
+        "detail_pattern": "^/(?:[a-zA-Z0-9_-]+/)+\\d+\\.chtml$"
+      }
+    }
+  ]
+}

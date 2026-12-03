@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly BidMonitor priority column coverage check
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+AccuracySec=1min
+Unit=bidmonitor-priority-audit.service
+
+[Install]
+WantedBy=timers.target

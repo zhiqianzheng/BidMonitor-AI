@@ -57,6 +57,7 @@ def prepare_release(source, release, manifest):
 UNIT_NAMES = (
     'bidmonitor.service', 'bidmonitor-gateway.service', 'bidmonitor-backup.service',
     'bidmonitor-backup.timer', 'bidmonitor-monitor.service', 'bidmonitor-monitor.timer',
+    'bidmonitor-priority.service', 'bidmonitor-priority-audit.service', 'bidmonitor-priority-audit.timer',
 )
 APP_SERVICES = ('bidmonitor.service', 'bidmonitor-gateway.service')
 TIMERS = ('bidmonitor-backup.timer', 'bidmonitor-monitor.timer')

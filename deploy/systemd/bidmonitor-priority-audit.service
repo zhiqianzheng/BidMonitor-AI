@@ -1,0 +1,26 @@
+[Unit]
+Description=Compare official procurement columns against the BidMonitor database
+Requisite=bidmonitor.service
+PartOf=bidmonitor.service
+After=bidmonitor.service bidmonitor-priority.service
+ConditionPathExists=/var/lib/bidmonitor-priority/pilot.db.pages
+
+[Service]
+Type=oneshot
+User=bidmonitor
+Group=bidmonitor
+WorkingDirectory=/opt/bidmonitor/current
+ExecStart=/opt/bidmonitor/current/.venv/bin/python -B -m apps.workbench.bidmonitor_workbench.priority_audit --database /var/lib/bidmonitor/data/bids.db --state /var/lib/bidmonitor-priority/pilot.db --config apps/workbench/bidmonitor_workbench/collectors/priority_channels.json --output /var/lib/bidmonitor-priority/audits
+StateDirectory=bidmonitor-priority/audits
+StateDirectoryMode=0700
+UMask=0077
+Nice=10
+MemoryMax=750M
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/bidmonitor/data
+ReadOnlyPaths=/var/lib/bidmonitor/data/bids.db
+InaccessiblePaths=-/etc/bidmonitor -/var/lib/bidmonitor/data/security.db -/var/lib/bidmonitor/data/security.db-wal -/var/lib/bidmonitor/data/security.db-shm

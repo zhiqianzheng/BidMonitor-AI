@@ -13,21 +13,51 @@ from ..storage.taxonomy import classify_notice, is_result_notice
 
 NOISE = re.compile(r'操作指南|用户手册|平台维护|系统升级|政策解读|管理办法|工作动态|新闻|培训通知|招聘|采购法规|专家征集|工作组|采购规则|采购制度|采购指南|招标培训|采购培训|系统演示|系统测试|测试项目|国泰测试|测试公告|全国统一大市场|招标投标领域|实施意见')
 NOTICE = re.compile(r'招标|采购|询价|询比|磋商|谈判|竞价|比选|遴选|资格预审|招募|征集')
+AMENDMENT = re.compile(r'(?:澄清|修改|更正|补遗|答疑|变更|延期)(?:[、，,及和与/\s]*(?:澄清|修改|更正|补遗|答疑|变更|延期))*(?:公告|通知|文件|函)')
+PROJECT = re.compile(r'项目|工程|施工|建设|维保|修缮|勘察|监理|总承包')
+CHANNEL_NOTICE = re.compile(r'快速交易公告|单一来源(?:采购)?公告')
+DATE = re.compile(r'20\d{2}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}(?:日)?'
+                  r'(?:[ T]+\d+:\d+(?::\d+)?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?')
+NOT_PUBLICATION = re.compile(r'截止|开标|报名|会议时间|活动时间')
+
+
+def publication_stamp(text):
+    """Preserve the precision of a date explicitly printed by the source."""
+    match = DATE.search(text)
+    if not match:
+        return ''
+    stamp = match[0]
+    day = normalized_date(stamp)
+    clock = re.search(r'[ T](\d{1,2}):(\d{2})(:\d{2})?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$', stamp)
+    if not day or not clock:
+        return day
+    try:
+        tz = (clock[4] or '').replace('Z', '+00:00')
+        value = datetime.fromisoformat(f'{day}T{int(clock[1]):02}:{clock[2]}{clock[3] or ""}{tz}')
+        if value.tzinfo is not None:
+            value = value.astimezone(CHINA_TIME).replace(tzinfo=None)
+        return value.isoformat(sep=' ', timespec='seconds' if clock[3] else 'minutes')
+    except ValueError:
+        return day
 
 
 def publication_date(anchor, row, title, path):
     """Read publication fields, never the first of several unrelated dates."""
-    value = normalized_date(anchor.get('data-published', ''))
+    value = publication_stamp(anchor.get('data-published', ''))
+    schedule_table = False
     if not value and row and row.name == 'tr':
         table = row.find_parent('table')
         headers = table.select('thead th') if table else []
         if not headers and table:
             headers = table.select('tr th')
+        schedule_table = any(NOT_PUBLICATION.search(header.get_text()) for header in headers)
         cells = row.find_all('td', recursive=False)
         for index, header in enumerate(headers):
             if re.search('发布时间|发布日期|公告日期|发布日', header.get_text()):
                 if index < len(cells):
-                    value = normalized_date(cells[index].get_text(' ', strip=True))
+                    cell = cells[index]
+                    stamp = cell.select_one('time[datetime]')
+                    value = publication_stamp(stamp['datetime'] if stamp else cell.get_text(' ', strip=True))
                 break
     parent = row
     if not value:
@@ -38,21 +68,24 @@ def publication_date(anchor, row, title, path):
             if len(text) > 2000:
                 break
             others = [a for a in parent.select('a[href]') if a is not anchor
-                      and NOTICE.search(a.get_text(' ', strip=True))
+                      and len(a.get_text(' ', strip=True)) >= 8
+                      and (NOTICE.search(a.get_text(' ', strip=True)) or AMENDMENT.search(a.get_text(' ', strip=True)))
                       and a.get('href') != anchor.get('href')]
             if others:
                 break
             label = anchor.select_one('[title],.item-name,.title,.txt')
             visible = label.get_text(' ', strip=True) if label else title
             text = text.replace(title, '').replace(visible, '')
-            explicit = re.search(r'(?:发布时间|发布日期|发布于|公告日期)\s*[:：]?\s*(20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2})', text)
+            explicit = re.search(r'(?:发布时间|发布日期|发布于|公告日期)\s*[:：]?\s*(' + DATE.pattern + ')', text)
             if explicit:
-                value = normalized_date(explicit[1])
-            else:
-                dates = {normalized_date(match[0]) for match in re.finditer(r'20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}', text)} - {''}
-                # Multiple different dates have no safe default.
-                if len(dates) == 1 and not re.search('截止|开标|报名|会议时间|活动时间', text):
-                    value = dates.pop()
+                value = publication_stamp(explicit[1])
+            elif not schedule_table and not NOT_PUBLICATION.search(text):
+                dates = {publication_stamp(m[0]) for m in DATE.finditer(text)}
+                dates.update(publication_stamp(t['datetime']) for t in parent.select('time[datetime]'))
+                dates.discard('')
+                # A machine-readable time may refine the same visible calendar date.
+                if dates and len({d[:10] for d in dates}) == 1 and sum(len(d) > 10 for d in dates) <= 1:
+                    value = max(dates, key=len)
             if value:
                 break
             parent = parent.parent
@@ -62,7 +95,7 @@ def publication_date(anchor, row, title, path):
         compact = re.search(r'/(20\d{2})([01]\d)([0-3]\d)(?:/|_)', path)
         if compact:
             value = normalized_date('-'.join(compact.groups()))
-    if value and value > datetime.now(CHINA_TIME).date().isoformat():
+    if value and value[:10] > datetime.now(CHINA_TIME).date().isoformat():
         return ''
     return value
 
@@ -82,7 +115,8 @@ def etrading_kind(link):
 
 def parse_listing(html, url, source):
     """Require a dated opportunity link; never invent a date from the title."""
-    soup, seen = BeautifulSoup(html, 'lxml'), set()
+    soup = html if isinstance(html, BeautifulSoup) else BeautifulSoup(html, 'lxml')
+    seen = set()
     # Decode only the observed literal URL argument, without executing JavaScript.
     for anchor in soup.select('a[onclick]:not([href])'):
         match = re.fullmatch(r"geturl\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"][\w-]+['\"]\s*,\s*['\"]\d+['\"]\s*\)\s*;?", anchor['onclick'])
@@ -99,7 +133,9 @@ def parse_listing(html, url, source):
         if parsed.scheme not in ('http', 'https') or parsed.hostname != urlsplit(url).hostname:
             continue
         kind = etrading_kind(link)
-        if link in seen or not 8 <= len(title) <= 500 or (not NOTICE.search(title) and not kind):
+        amendment = AMENDMENT.search(title) and (PROJECT.search(title) or source.get('incremental_listing'))
+        channel_notice = source.get('incremental_listing') and CHANNEL_NOTICE.search(title)
+        if link in seen or not 8 <= len(title) <= 500 or not (NOTICE.search(title) or kind or amendment or channel_notice):
             continue
         if NOISE.search(title) or is_result_notice(title, kind) or anchor.find_parent(['nav', 'header', 'footer']):
             continue
@@ -109,13 +145,24 @@ def parse_listing(html, url, source):
         published = publication_date(anchor, parent, title, parsed.path)
         if not published:
             continue
+        if parsed.hostname.removeprefix('www.') == 'jihuacaigou.com':
+            # This template prints the month in the minutes field and can print
+            # three digits in the seconds field. Only its calendar date is usable.
+            published = published[:10]
         seen.add(link)
+        notice_type = kind or ('变更公告' if amendment else classify_notice(title))
+        if not kind and channel_notice and channel_notice[0] == '快速交易公告' and notice_type in ('其他', '招标公告'):
+            notice_type = '交易公告'
         yield dict(title=title, url=link, published_at=published, source=source['name'],
-                   region='' if source['province'] in ('全国', '待核实') else source['province'], notice_type=kind or classify_notice(title))
+                   region='' if source['province'] in ('全国', '待核实') else source['province'],
+                   notice_type=notice_type)
 
 
 def collect_generic(source, stop, pages, html_fetch):
     from .feeds import FeedUnavailable
+    if source.get('incremental_listing'):
+        from .incremental import collect_incremental
+        return collect_incremental(source, stop, pages, html_fetch)
     queued = [source.get('list_url') or source['url']]
     visited, seen, rows, warnings = set(), set(), [], []
     first_listing = None

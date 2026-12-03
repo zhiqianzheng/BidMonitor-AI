@@ -68,20 +68,39 @@ def decode_html(body, charset):
 
 
 def fetch_page(url, *, session=None, data=None):
+    html, final, _ = fetch_page_response(url, session=session, data=data)
+    return html, final
+
+
+def fetch_page_response(url, *, session=None, data=None, validator_url='', etag='', modified='', reject_redirect=False):
+    """Return validated HTML (or None on a conditional 304), final URL and cache metadata."""
     current = public_url(url)
     try:
         with (nullcontext(session) if session is not None else public_session()) as session:
             for _ in range(5):
                 request = session.get if data is None else session.post
                 options = {} if data is None else {'data': data}
-                with request(current, **options, headers={"User-Agent": "Mozilla/5.0"},
+                headers = {"User-Agent": "Mozilla/5.0"}
+                if data is None and current == validator_url:
+                    if etag:
+                        headers['If-None-Match'] = etag
+                    if modified:
+                        headers['If-Modified-Since'] = modified
+                with request(current, **options, headers=headers,
                                  timeout=(8, 20), stream=True, allow_redirects=False) as response:
                     if response.is_redirect:
+                        if reject_redirect:
+                            raise ValueError('详情页发生跳转，跳过发布时间核对')
                         target = public_url(urljoin(current, response.headers["Location"]))
                         if data is not None and urlsplit(target).hostname != urlsplit(current).hostname:
                             raise ValueError('公开分页入口重定向到其他站点，停止提交分页参数')
                         current = target
                         continue
+                    metadata = {key: response.headers.get(key, '') for key in ('ETag', 'Last-Modified', 'Cache-Control', 'Vary')}
+                    if response.status_code == 304:
+                        if 'If-None-Match' not in headers and 'If-Modified-Since' not in headers:
+                            raise ValueError('原站未返回可用的列表正文')
+                        return None, current, metadata
                     if response.status_code in (401, 403, 429):
                         from .feeds import FeedUnavailable, retry_seconds
                         raise FeedUnavailable(f'来源限制访问（HTTP {response.status_code}），跳过该来源', 'blocked',
@@ -104,7 +123,7 @@ def fetch_page(url, *, session=None, data=None):
                         raise ValueError('来源未返回公告网页，请打开原文核对')
                     html = decode_html(body, response.encoding)
                     check_html_limit(html)
-                    return html, current
+                    return html, current, metadata
             raise ValueError("来源重定向过多")
     except SourceConnectionCooldown as error:
         raise ValueError(str(error)) from None

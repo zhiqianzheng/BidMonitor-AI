@@ -1,0 +1,31 @@
+[Unit]
+Description=BidMonitor priority procurement columns
+BindsTo=bidmonitor.service
+PartOf=bidmonitor.service
+After=bidmonitor.service network-online.target
+
+[Service]
+Type=simple
+User=bidmonitor
+Group=bidmonitor
+WorkingDirectory=/opt/bidmonitor/current
+ExecStart=/opt/bidmonitor/current/.venv/bin/python -B -m apps.workbench.bidmonitor_workbench.priority_collector --database /var/lib/bidmonitor/data/bids.db --state /var/lib/bidmonitor-priority/pilot.db
+StateDirectory=bidmonitor-priority
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+Nice=5
+CPUQuota=75%
+MemoryMax=750M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/bidmonitor/data
+InaccessiblePaths=-/etc/bidmonitor -/var/lib/bidmonitor/data/security.db -/var/lib/bidmonitor/data/security.db-wal -/var/lib/bidmonitor/data/security.db-shm
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=bidmonitor.service
