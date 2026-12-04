@@ -51,7 +51,10 @@ def create_gateway(public_origin,upstream='http://127.0.0.1:8765',transport=None
             if size>2_100_000:return Response('Request too large',status_code=413)
             chunks.append(chunk)
         try:
-            result=await request.app.state.client.request(request.method,url,headers=headers,content=b''.join(chunks))
+            client = request.app.state.client
+            # A manual model review can first retrieve a missing public article.
+            timeout = httpx.Timeout(100, connect=3) if path == '/api/admin/alerts/review' and request.method == 'POST' else client.timeout
+            result=await client.request(request.method,url,headers=headers,content=b''.join(chunks),timeout=timeout)
         except httpx.HTTPError:
             return Response('Workbench temporarily unavailable',status_code=502,headers={'Retry-After':'5'})
         response_headers={k:v for k,v in result.headers.items() if k.lower() not in HOP}

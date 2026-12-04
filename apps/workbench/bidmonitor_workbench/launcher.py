@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 import sys
 import threading
 import urllib.request
@@ -16,12 +17,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--shared-library", type=Path, metavar="BIDS_DB",
+                        help="Read a running collector's announcement database without starting a collector")
     args = parser.parse_args()
     url = f"http://127.0.0.1:{args.port}"
     try:
         with urllib.request.urlopen(url + "/api/health", timeout=2) as response:
             existing = json.load(response)
         if existing.get("app") == "bidmonitor-workbench":
+            if args.shared_library or existing.get("library_read_only"):
+                parser.error(f"端口 {args.port} 已有工作台运行，请使用空闲端口连接指定公告库")
             if not args.no_browser:
                 webbrowser.open(url)
             return
@@ -43,7 +48,8 @@ def main():
                     threading.Event().wait(.5)
         threading.Thread(target=open_when_ready, daemon=True).start()
     import uvicorn
-    from .api import app
+    from .api import create_app
+    app = create_app(args.shared_library, library_read_only=args.shared_library is not None)
     print(f"BidMonitor is running: {url}", flush=True)
     print("Keep this window open. Close it or press Ctrl+C to stop.", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=args.port, loop="asyncio", http="h11", ws="none",

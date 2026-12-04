@@ -1,0 +1,32 @@
+.alerts-panel { margin-bottom: 18px; scroll-margin-top: 64px; }
+.alerts-panel .panel-title { gap: 16px; align-items: flex-start; }
+.alerts-panel .panel-title p { margin-bottom: 0; }
+.alert-services { margin: 18px 0 12px; padding: 10px 12px; border-radius: 6px; background: var(--light); color: #385478; font-size: 13px; line-height: 1.6; }
+.alert-contact, .alert-event, .alert-records-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.alert-contact, .alert-event { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.alert-contact > div, .alert-event > div { min-width: 0; overflow-wrap: anywhere; }
+.alert-contact small, .alert-event small, #alertPreviewResults li small { display: block; margin-top: 4px; color: #607088; font-size: 12px; }
+.alert-records-heading { margin-top: 22px; }
+.alert-records-heading h3 { margin: 0; }
+.alert-empty { padding: 4px 0; color: var(--muted); }
+#alertEvents { max-height: 300px; overflow: auto; }
+.alert-dialog form > label:not(.check), .alert-dialog .form-grid label { display: grid; gap: 6px; color: #445268; font-size: 13px; }
+.alert-dialog input:not([type=checkbox]), .alert-dialog textarea { width: 100%; min-width: 0; padding: 9px; border: 1px solid #d7dfeb; border-radius: 6px; color: var(--ink); }
+.alert-dialog textarea { resize: vertical; }
+.alert-dialog fieldset { min-width: 0; margin: 20px 0; padding: 0; border: 0; }
+.alert-dialog legend { padding: 0; color: var(--ink); font-weight: 600; }
+.alert-dialog fieldset p, #alertActivationHint { margin: 6px 0 12px; line-height: 1.6; }
+.alert-dialog .form-grid { gap: 12px; }
+.alert-dialog #alertPreview { margin-top: 10px; }
+#alertPreviewResults { color: #47566b; font-size: 13px; }
+#alertPreviewResults ul { max-height: min(44vh, 350px); overflow: auto; padding-left: 22px; }
+#alertPreviewResults li { margin: 8px 0; overflow-wrap: anywhere; }
+.alert-preview-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.alert-preview-item span { min-width: 0; }
+.alert-review-result:not(:empty) { margin: 6px 0 12px; padding: 6px 10px; border-left: 2px solid var(--line); line-height: 1.6; }
+.alert-dialog-actions { justify-content: flex-end; }
+#alertDelete { margin-right: auto; color: #aa322a; }
+@media (max-width: 600px) {
+  .alert-dialog .form-grid { grid-template-columns: minmax(0,1fr); }
+  .alerts-panel .panel-title { align-items: flex-start; flex-wrap: wrap; }
+}

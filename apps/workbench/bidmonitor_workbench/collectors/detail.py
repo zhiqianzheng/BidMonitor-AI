@@ -235,7 +235,7 @@ def extract_fields(content):
     return result
 
 
-def extract_detail(html, url):
+def extract_detail(html, url, *, require_article=False):
     soup = BeautifulSoup(html, "lxml")
     if urlsplit(url).hostname == 'www.cqggzy.com':
         body = soup.select_one('.app-detail')
@@ -277,6 +277,8 @@ def extract_detail(html, url):
     # Prefer the source's announcement container over global navigation and recommendation lists.
     candidates = soup.select("article, .article-content, .article_content, .vF_detail_content, "
                              "#news_content, #contentText, .TRS_Editor, .detail-content, .detail_content, .information_box, .ewb-details-info")
+    if require_article and not candidates:
+        raise ValueError("未识别出独立的公告正文区域")
     node = max(candidates, key=lambda n: len(n.get_text()), default=soup.body or soup)
     content = readable_text(node)
     if len(content) < 100 or re.search(r"^(安全验证|验证码|访问受限|Access Denied)", content[:80], re.I):

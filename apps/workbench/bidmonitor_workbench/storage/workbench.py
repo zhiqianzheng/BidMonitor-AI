@@ -11,6 +11,7 @@ from urllib.parse import urldefrag, urlsplit
 from .taxonomy import NOTICE_TYPES, INDUSTRIES, CATEGORIES, classify_notice, suggest_category, suggest_industry
 from .taxonomy import is_result_notice, DISCOVERY_TYPES
 from .availability import availability_state, availability_fields
+from .source_visibility import FULL_ACCESS, public_text, visible_record
 from ..source_policy import excluded_aggregator_url
 
 
@@ -43,9 +44,24 @@ class ConflictError(Exception):
     pass
 
 
+# Source aliases are local to a notice. The indexed membership lookup also covers
+# announcements collected through a channel with a different display name.
+_SOURCE_LABELS = """(SELECT group_concat(ws.search_name, char(31)) FROM project_sources ps
+    JOIN workbench_sources ws ON ws.id=ps.source_id WHERE ps.project_id=p.id)"""
+_PUBLIC_TITLE = f"public_title(p.title,p.source,{_SOURCE_LABELS})"
+
+
+def _public_title(title, source, aliases):
+    return public_text(title, sorted([source, *(aliases or '').split('\x1f')], key=len, reverse=True))
+
+
 class WorkbenchStore:
-    def __init__(self, db_path):
+    def __init__(self, db_path, *, read_only=False):
         self.db_path = str(db_path)
+        self.read_only = read_only
+        if read_only:
+            self._uri = Path(db_path).resolve(strict=True).as_uri() + "?mode=ro"
+            return
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -123,8 +139,9 @@ class WorkbenchStore:
 
     @contextmanager
     def connection(self):
-        db = sqlite3.connect(self.db_path, timeout=30)
+        db = sqlite3.connect(self._uri if self.read_only else self.db_path, uri=self.read_only, timeout=30)
         db.row_factory = sqlite3.Row
+        db.create_function("public_title", 3, _public_title, deterministic=True)
         db.create_function("is_result_notice", 2, is_result_notice, deterministic=True)
         db.create_function("excluded_aggregator_url", 1, excluded_aggregator_url, deterministic=True)
         db.execute("PRAGMA foreign_keys=ON")
@@ -191,7 +208,7 @@ class WorkbenchStore:
             self.upsert_project(dict(row) | {"published_at": row["publish_date"]})
 
     def search(self, q="", region="", notice_type="", source="", date_from="", date_to="",
-               scope="all", limit=20, offset=0, tracked=False, industry="", category="", availability="all", refine="", source_ids=None, source_names=()):
+               scope="all", limit=20, offset=0, tracked=False, industry="", category="", availability="all", refine="", source_ids=None, source_names=(), source_access=FULL_ACCESS):
         if availability not in ("active", "open", "unknown", "closed", "all"):
             raise ValueError("未知截止状态筛选")
         checked_at = datetime.now(timezone.utc)
@@ -199,12 +216,19 @@ class WorkbenchStore:
         # Each keyword adds an AND clause before counting and pagination.
         for term in [*q.strip().split()[:12], *refine.strip().split()]:
             escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = '%' + escaped + '%'
             if len(term) >= 3:
-                clauses.append('p.rowid IN (SELECT rowid FROM projects_fts WHERE projects_fts MATCH ?)')
+                candidate = 'p.rowid IN (SELECT rowid FROM projects_fts WHERE projects_fts MATCH ?)'
                 args.append('"' + term.replace('"','""') + '"')
             else:
-                clauses.append("p.title LIKE ? ESCAPE '\\'")
-                args.append('%' + escaped + '%')
+                candidate = "p.title LIKE ? ESCAPE '\\'"
+                args.append(pattern)
+            clauses.append(candidate)
+            if not source_access.all_sources:
+                # FTS5 folds non-ASCII case; SQLite LIKE only folds ASCII. Use
+                # the same public keyword after removing source names and URLs.
+                clauses.append(f"(source_allowed(p.id) OR instr(casefold({_PUBLIC_TITLE}), ?) > 0)")
+                args.append(term.casefold())
         types = [notice_type] if isinstance(notice_type, str) else (notice_type or [])
         types = list(dict.fromkeys(t for t in types if t))
         if types:
@@ -246,6 +270,9 @@ class WorkbenchStore:
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         base = " FROM projects p LEFT JOIN leads l ON l.project_id=p.id"
         with self.connection() as db:
+            if not source_access.all_sources:
+                db.create_function("source_allowed", 1, source_access.allows, deterministic=True)
+                db.create_function("casefold", 1, str.casefold, deterministic=True)
             db.create_function("announcement_state", 3,
                                lambda deadline, kind, title: availability_state(deadline, kind, title, checked_at),
                                deterministic=True)
@@ -258,17 +285,18 @@ class WorkbenchStore:
                 db.executemany("INSERT OR IGNORE INTO scoped_source_ids VALUES (?)", ((key,) for key in source_ids))
                 db.executemany("INSERT OR IGNORE INTO scoped_source_names VALUES (?)", ((name,) for name in source_names))
             total = db.execute("SELECT COUNT(*)" + base + where, args).fetchone()[0]
-            rows = db.execute("""
+            labels = "" if source_access.all_sources else f",{_SOURCE_LABELS} AS _source_labels"
+            rows = db.execute(f"""
                 SELECT p.id,p.title,p.url,p.source,p.region,p.industry,p.category,p.notice_type,p.published_at,p.deadline,
                        p.budget,p.purchaser,p.detail_status,p.created_at,substr(p.content,1,160) AS excerpt,
-                       l.id AS lead_id,l.owner,l.stage
+                       l.id AS lead_id,l.owner,l.stage{labels}
                 """ + base + where + " ORDER BY p.published_at DESC,p.created_at DESC,p.id LIMIT ? OFFSET ?",
                 (*args, limit, offset)).fetchall()
-        return {"total": total, "items": [dict(r) | availability_fields(dict(r), checked_at) for r in rows],
+        return {"total": total, "items": [visible_record(dict(r) | availability_fields(dict(r), checked_at), source_access) for r in rows],
                 "limit": limit, "offset": offset, "availability": availability,
                 "checked_at": checked_at.isoformat(), "deadline_timezone": "Asia/Shanghai"}
 
-    def project(self, key):
+    def project(self, key, *, source_access=FULL_ACCESS):
         with self.connection() as db:
             db.execute("BEGIN")
             row = db.execute("SELECT * FROM projects WHERE id=?", (key,)).fetchone()
@@ -285,10 +313,14 @@ class WorkbenchStore:
             result["lead"] = dict(lead) if lead else None
             result["notes"] = [dict(r) for r in db.execute(
                 "SELECT * FROM lead_notes WHERE lead_id=? ORDER BY id DESC", (lead["id"],))] if lead else []
-            result["related"] = [dict(r) for r in db.execute(
-                "SELECT id,title,notice_type,published_at FROM projects WHERE project_no=? AND id<>? "
-                "ORDER BY published_at DESC LIMIT 20", (row["project_no"], key))] if row["project_no"] else []
-            return result
+            related_title = 'p.title'
+            if not source_access.all_sources:
+                db.create_function("source_allowed", 1, source_access.allows, deterministic=True)
+                related_title = f'CASE WHEN source_allowed(p.id) THEN p.title ELSE {_PUBLIC_TITLE} END'
+            related = [dict(r) for r in db.execute(
+                f"SELECT p.id,{related_title} AS title,p.notice_type,p.published_at FROM projects p WHERE p.project_no=? AND p.id<>? "
+                "ORDER BY p.published_at DESC LIMIT 20", (row["project_no"], key))] if row["project_no"] else []
+            return visible_record(result, source_access) | {"related": related}
 
     def set_detail(self, key, data=None, error=""):
         with self.connection() as db:
@@ -322,7 +354,7 @@ class WorkbenchStore:
                        (key, "加入线索池" + ("，负责人：" + owner if owner else "，待分配"), "system", timestamp))
         return key, True
 
-    def edit_project(self, key, data, expected_revision=None):
+    def edit_project(self, key, data, expected_revision=None, *, source_access=FULL_ACCESS):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             old = db.execute("SELECT * FROM projects WHERE id=?", (key,)).fetchone()
@@ -340,9 +372,9 @@ class WorkbenchStore:
                 updates["updated_at"] = now()
                 db.execute("UPDATE projects SET " + ",".join(k + "=?" for k in updates) + " WHERE id=?",
                            (*updates.values(), key))
-        return self.project(key)
+        return self.project(key, source_access=source_access)
 
-    def update_lead(self, key, data, version):
+    def update_lead(self, key, data, version, *, source_access=FULL_ACCESS):
         allowed = {"owner", "stage", "priority", "next_followup", "contact_name", "contact_info"}
         updates = {k: v for k, v in data.items() if k in allowed}
         with self.connection() as db:
@@ -366,7 +398,7 @@ class WorkbenchStore:
                                         str(v or "未设置") for k, v in changes.items() if k in labels)
                 db.execute("INSERT INTO lead_notes(lead_id,body,kind,created_at) VALUES (?,?,?,?)",
                            (key, description, "system", now()))
-        return self.project(old["project_id"])
+        return self.project(old["project_id"], source_access=source_access)
 
     def add_note(self, key, body):
         with self.connection() as db:
@@ -374,7 +406,7 @@ class WorkbenchStore:
                 raise KeyError(key)
             db.execute("INSERT INTO lead_notes(lead_id,body,created_at) VALUES (?,?,?)", (key, body, now()))
 
-    def leads(self, owner="", stage="", q="", due=False):
+    def leads(self, owner="", stage="", q="", due=False, *, source_access=FULL_ACCESS):
         clauses, args = [], []
         if owner:
             clauses.append("l.owner=?")
@@ -383,15 +415,19 @@ class WorkbenchStore:
             clauses.append("l.stage=?")
             args.append(stage)
         if q:
-            clauses.append("p.title LIKE ?")
+            title = 'p.title' if source_access.all_sources else f'CASE WHEN source_allowed(p.id) THEN p.title ELSE {_PUBLIC_TITLE} END'
+            clauses.append(title + " LIKE ?")
             args.append("%" + q + "%")
         if due:
             clauses.append("l.next_followup<>'' AND l.next_followup<=? AND l.stage NOT IN ('成交','失标','放弃')")
             args.append(datetime.now().strftime("%Y-%m-%dT%H:%M"))
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self.connection() as db:
-            return [dict(r) for r in db.execute("""
-                SELECT l.*,p.title,p.source,p.region,p.budget,p.deadline,p.purchaser
+            if not source_access.all_sources:
+                db.create_function("source_allowed", 1, source_access.allows, deterministic=True)
+            labels = "" if source_access.all_sources else f",{_SOURCE_LABELS} AS _source_labels"
+            return [visible_record(dict(r), source_access) for r in db.execute(f"""
+                SELECT l.*,p.title,p.url,p.source,p.region,p.budget,p.deadline,p.purchaser{labels}
                 FROM leads l JOIN projects p ON p.id=l.project_id
             """ + where + " ORDER BY l.updated_at DESC,l.id", args)]
 

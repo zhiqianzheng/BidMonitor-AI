@@ -8,6 +8,7 @@ import time
 import urllib.request
 from pathlib import Path
 from .paths import runtime_home
+from .manage import valid_backup_inventory
 from .version import VERSION
 
 
@@ -23,7 +24,7 @@ def recent_backup(root, now):
             if created.tzinfo is None or not 0 <= now - created.timestamp() <= 26 * 3600:
                 continue
             files = manifest['files']
-            if manifest.get('format') != 1 or set(files) != {'bids.db', 'security.db'}:
+            if not valid_backup_inventory(manifest):
                 continue
             if all(not (snapshot / name).is_symlink() and (snapshot / name).is_file()
                    and (snapshot / name).stat().st_size == info['bytes'] > 0

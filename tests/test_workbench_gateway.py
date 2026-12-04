@@ -37,6 +37,16 @@ class GatewayTests(unittest.TestCase):
         def handler(request):raise httpx.ConnectError('offline')
         with self.client(handler) as client:self.assertEqual(client.get('/').status_code,502)
 
+    def test_model_review_has_its_own_upstream_read_timeout(self):
+        timeouts = []
+        def handler(request):
+            timeouts.append(request.extensions['timeout']['read'])
+            return httpx.Response(200, json={})
+        with self.client(handler) as client:
+            client.post('/api/admin/alerts/review', json={})
+            client.post('/api/admin/alerts/preview', json={})
+        self.assertEqual(timeouts, [100, 30])
+
     def test_demo_gateway_marks_older_and_newer_pages_once(self):
         from unittest.mock import patch
         with patch.dict('os.environ', {'BIDMONITOR_DEPLOYMENT':'demo'}):

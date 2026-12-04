@@ -37,4 +37,4 @@ class DeploymentModeTests(unittest.TestCase):
                         for page in ('/login', '/'):
                             self.assertEqual('公网体验环境' in client.get(page).text, mode == 'demo')
                         self.assertEqual(client.get('/api/health').json(), {
-                            'app':'bidmonitor-workbench','version':VERSION,'deployment':mode,'ready':True})
+                            'app':'bidmonitor-workbench','version':VERSION,'deployment':mode,'ready':True,'library_read_only':False})

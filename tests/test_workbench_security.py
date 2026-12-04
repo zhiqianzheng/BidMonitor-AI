@@ -140,6 +140,89 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(self.client.patch('/api/admin/users/'+str(member['id']),headers=csrf,json={'role':'member','active':False}).status_code,200)
         self.assertIsNone(self.security.session(session['token']))
 
+    def test_existing_accounts_and_sessions_start_with_role_defaults(self):
+        signed_in, _ = self.security.authenticate('viewer', PASSWORD, 'local-test')
+        with self.security.connection() as db:
+            db.execute('DROP TABLE account_notice_requests')
+        upgraded = SecurityStore(self.security.path)
+        self.assertIs(upgraded.session(signed_in['token'])['source_access'], False)
+        flags = {u['username']:u['source_access'] for u in upgraded.users()}
+        self.assertEqual(flags, {'admin': True, 'member': False, 'viewer': False})
+
+    def test_notice_unlock_is_bound_to_account_and_project(self):
+        store = self.app.state.store
+        first, _ = store.upsert_project({'title':'道路工程招标公告','url':'https://example.org/tenders/first'})
+        second, _ = store.upsert_project({'title':'设备采购公告','url':'https://example.org/tenders/second'})
+        admin = self.login()
+        queue = '/api/admin/source-requests'
+        customer = TestClient(self.app, base_url='https://testserver')
+        self.addCleanup(customer.close)
+        login = customer.post('/api/auth/login', json={'username':'viewer','password':PASSWORD}).json()
+        viewer = login['user']['id']
+        headers = {'X-CSRF-Token':login['csrf']}
+        apply = '/api/auth/source-requests'
+        self.assertEqual(customer.post(apply, json={'project_id':first}).status_code, 403)
+        self.assertEqual(customer.post(apply, json={'project_id':first,'status':'approved'}, headers=headers).status_code, 422)
+        self.assertEqual(customer.post(apply, json={'project_id':'missing'}, headers=headers).status_code, 404)
+        no_link, _ = store.upsert_project({'title':'尚无原文网址的采购公告'})
+        self.assertEqual(customer.post(apply, json={'project_id':no_link}, headers=headers).status_code, 404)
+        receipt = customer.post(apply, json={'project_id':first}, headers=headers).json()
+        self.assertEqual(receipt['status'], 'pending')
+        self.assertEqual(customer.get(apply + '/' + first).json(), receipt)
+        self.assertIsNone(self.client.get(apply + '/' + first).json())
+        self.assertEqual(customer.post(apply, json={'project_id':first}, headers=headers).json(), receipt)
+        self.assertEqual(customer.get(queue).status_code, 403)
+        review = queue + '/' + receipt['id']
+        self.assertEqual(customer.put(review, json={'status':'approved'}, headers=headers).status_code, 403)
+        rows = self.client.get(queue).json()
+        self.assertEqual(rows['total'], 1)
+        self.assertEqual((rows['items'][0]['title'], rows['items'][0]['username']), ('道路工程招标公告','viewer'))
+        rev = customer.get('/api/auth/me').json()['user']['source_access_revision']
+        self.assertEqual(self.client.put(review, json={'status':'approved'}, headers=admin).status_code, 200)
+        self.assertEqual(self.client.put(review, json={'status':'approved'}, headers=admin).status_code, 200)
+        updated = customer.get('/api/auth/me').json()['user']
+        self.assertNotEqual(updated['source_access_revision'], rev)
+        self.assertFalse(updated['source_access'])
+        other_browser = TestClient(self.app, base_url='https://testserver')
+        member = TestClient(self.app, base_url='https://testserver')
+        for client, username in ((other_browser, 'viewer'), (member, 'member')):
+            self.addCleanup(client.close)
+            response = client.post('/api/auth/login', json={'username':username,'password':PASSWORD})
+            self.assertEqual(response.status_code, 200)
+        detail = '/api/projects/' + first
+        self.assertEqual(other_browser.get(detail).json()['url'], 'https://example.org/tenders/first')
+        self.assertTrue(other_browser.get('/api/projects/' + second).json()['source_locked'])
+        self.assertTrue(member.get(detail).json()['source_locked'])
+        self.assertEqual(self.client.put(review, json={'status':'revoked'}, headers=admin).status_code, 200)
+        for client in (customer, other_browser):
+            revoked = client.get(detail).json()
+            self.assertTrue(revoked['source_locked'])
+            self.assertEqual(revoked['source_access_status'], 'revoked')
+            self.assertFalse(revoked.get('url'))
+        self.assertEqual(self.client.put(review, json={'status':'approved'}, headers=admin).status_code, 400)
+        renewed = customer.post(apply, json={'project_id':first}, headers=headers).json()
+        self.assertNotEqual(renewed['id'], receipt['id'])
+        self.assertEqual(renewed['status'], 'pending')
+        self.assertEqual(self.client.put(review, json={'status':'approved'}, headers=admin).status_code, 404)
+        self.assertEqual(self.security.notice_access_states(viewer), {first:'pending'})
+        target = f"{receipt['id']} user:{viewer} project:{first}"
+        recorded = [event['action'] for event in self.security.audit_events() if event['target'] == target]
+        self.assertEqual(recorded, ['notice_revoked','notice_approved','notice_requested'])
+
+    def test_pending_request_limit_and_simultaneous_retries(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from apps.workbench.bidmonitor_workbench.security import NoticeRequestLimitError
+        users = {u['username']:u['id'] for u in self.security.users()}
+        request = self.security.request_notice_access
+        with patch('apps.workbench.bidmonitor_workbench.security.MAX_PENDING_NOTICE_REQUESTS', 1):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                attempts = [pool.submit(request, users['member'], 'same', '采购公告') for _ in range(5)]
+                ids = {attempt.result()['id'] for attempt in attempts}
+            self.assertEqual(len(ids), 1)
+            with self.assertRaises(NoticeRequestLimitError):
+                request(users['member'], 'second', '采购公告')
+            self.assertNotIn(request(users['viewer'], 'same', '采购公告')['id'], ids)
+
     def test_login_rate_limit_and_cross_origin(self):
         self.assertEqual(self.client.post('/api/auth/login',json={'username':'admin','password':PASSWORD},headers={'Origin':'https://evil.example'}).status_code,403)
         for _ in range(10):

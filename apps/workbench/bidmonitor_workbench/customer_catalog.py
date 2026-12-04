@@ -1,20 +1,17 @@
 """Read-only notice previews for people outside the collection workbench."""
-import ipaddress
 import json
 import re
-import socket
 import sqlite3
 import threading
 import time
 from collections import defaultdict
 from contextlib import closing
-from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlsplit
 
-from .collectors.registry import redact_url_secrets
 from .collectors.sources import catalogue
-from .source_policy import excluded_aggregator_source, excluded_aggregator_url
+from .original_url import public_original_host
+from .source_policy import excluded_aggregator_source
+from .storage.source_visibility import public_text
 from .storage.public_region import common_platform_location, source_platform_location
 
 
@@ -22,44 +19,7 @@ from .storage.public_region import common_platform_location, source_platform_loc
 _PUBLISHED = """p.search_visible=1 AND valid_original(p.url)
     AND EXISTS (SELECT 1 FROM project_sources ps
                 WHERE ps.project_id=p.id AND known_source(ps.source_id))"""
-_WEB_ADDRESS = re.compile(r"""(?:https?://|www\.)[^\s，。；、（）【】<>"']+""", re.I)
 _PLATFORM_NAME = re.compile(r'(?:采购网|交易网|招标网|交易平台|采购平台|交易中心|采购中心|有限公司|交易系统)$')
-_DOMAIN = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$', re.I)
-
-
-@lru_cache(maxsize=4096)
-def _public_host(url):
-    """Validate a browser destination, without any outbound network request."""
-    if not isinstance(url, str) or not url or len(url) > 8192:
-        return ''
-    if '\\' in url or any(ord(char) < 32 or ord(char) == 127 for char in url):
-        return ''
-    try:
-        parsed = urlsplit(url)
-        if (parsed.scheme not in ('https', 'http') or parsed.username is not None or
-                parsed.password is not None or not parsed.hostname or parsed.port == 0):
-            return ''
-        host = parsed.hostname.rstrip('.').encode('idna').decode().lower()
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
-            # Browsers also accept historical decimal, octal and hex IPv4 spellings.
-            try:
-                socket.inet_aton(host)
-            except OSError:
-                pass
-            else:
-                return ''
-            if not _DOMAIN.fullmatch(host) or host.endswith(('.localhost', '.local', '.internal', '.lan', '.localdomain')):
-                return ''
-        else:
-            if not address.is_global or address.is_multicast:
-                return ''
-        if excluded_aggregator_url(url) or redact_url_secrets(url) != url or ';jsessionid=' in url.lower():
-            return ''
-        return host.removeprefix('www.')
-    except (UnicodeError, ValueError):
-        return ''
 
 
 class CustomerCatalog:
@@ -93,7 +53,7 @@ class CustomerCatalog:
                     if excluded_aggregator_source(source):
                         continue
                     candidates = (source.get('url'), source.get('list_url'))
-                    hosts = frozenset(filter(None, map(_public_host, candidates))) if source.get('adapter') != 'national' else frozenset()
+                    hosts = frozenset(filter(None, map(public_original_host, candidates))) if source.get('adapter') != 'national' else frozenset()
                     location = source_platform_location(source, fixed.get(key)) if hosts else ''
                     directory[key] = (source['name'], location, hosts)
                 self._registry = directory
@@ -103,7 +63,7 @@ class CustomerCatalog:
     def _prepare(self, db):
         registry = self._sources(db)
         db.create_function('known_source', 1, registry.__contains__, deterministic=True)
-        db.create_function('valid_original', 1, lambda url: bool(_public_host(url)), deterministic=True)
+        db.create_function('valid_original', 1, lambda url: bool(public_original_host(url)), deterministic=True)
         return registry
 
     def _previews(self, db, rows, registry):
@@ -118,17 +78,12 @@ class CustomerCatalog:
                 matches[row['project_id']].append(source)
         previews = []
         for row in rows:
-            origin = _public_host(row['url'])
+            origin = public_original_host(row['url'])
             sources = matches[row['id']]
             locations = [location for _, location, hosts in sources if origin in hosts]
-            title = _WEB_ADDRESS.sub('〔链接已隐藏〕', row['title'])
-            if origin and origin.casefold() in title.casefold():
-                title = re.sub(re.escape(origin), '〔链接已隐藏〕', title, flags=re.I)
-            # Only redact distinctive platform labels explicitly repeated in the notice.
-            names = {name for name, _, _ in sources}
-            for name in sorted(names, key=len, reverse=True):
-                if len(name) >= 6 and _PLATFORM_NAME.search(name):
-                    title = title.replace(name, '〔来源已隐藏〕')
+            names = {name for name, _, _ in sources if len(name) >= 6 and _PLATFORM_NAME.search(name)}
+            names.add(origin)
+            title = public_text(row['title'], sorted(names, key=len, reverse=True))
             previews.append({'id': row['id'], 'title': title, 'platform_location': common_platform_location(locations)})
         return previews
 

@@ -10,6 +10,10 @@
 - 成员：搜索和导出公告，录入项目，加入线索并记录跟进；不能改采集计划或管理账号。
 - 只读：查看公告与团队业务数据、导出；不能写入或控制采集。只读账号也应只发给有权查看本企业数据的人员。
 
+**团队账号的公告来源权限**
+
+成员和只读账号可以检索公告。用户在目标公告申请原文权限，管理员按账号、公告和申请号核对实际收款，然后在“数据与成员”批准该条申请。用户刷新后可以打开该公告原文，同一账号在其他浏览器登录也能查看。其他公告仍需分别申请。管理员可以撤回已批准的权限，撤回会影响后续查看和导出。收款及退款在运营方的收款渠道处理。
+
 账号停用、角色变更、密码重置立即撤销该账号的全部会话。主动退出会撤销当前会话。会话有效期 12 小时，Cookie 使用 Secure、HttpOnly 和 SameSite=Strict；写入接口校验会话对应的 CSRF token。密码使用带独立随机盐的 scrypt（N=131072,r=8,p=1），不保存明文。登录失败达到阈值后暂时限制尝试。密码、会话 token、联系人内容和请求正文不进入访问审计。
 
 ## 数据和连续采集
@@ -35,12 +39,16 @@
    python3 deploy/install_native.py --public-origin https://bids.example.com
    ```
 
-   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.1.7`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
+   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.2.1`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
 3. 安装器按锁定版本和包哈希安装依赖，备份已有数据、执行添加式数据库迁移，并安装主服务、网关、备份和监控定时器。同版本目录不会被覆盖。
 4. 将域名解析到服务器，配置 HTTPS 入口。`deploy/Caddyfile` 提供 Caddy 示例，将 HTTPS 请求转发至 `127.0.0.1:18768`。配置中的域名必须与 `BIDMONITOR_PUBLIC_ORIGIN` 完全一致。不要把 8765 或 18768 端口直接开放到公网。TLS 入口由部署方配置，不会擅自覆盖已有的反向代理或其他网站。
 5. 执行下文验收，再邀请真实用户登录。正式服务应使用专用服务器；本机 Tailscale 体验地址不提供生产可用性承诺。
 
 密码和会话库为独立的 `security.db`。业务数据库和账号库均在私有数据目录，不纳入源码包。服务具有只读系统/代码目录、受限可写数据目录、独立临时目录和资源限制。
+
+## 智能预警
+
+管理员在「数据与成员 → 智能预警」管理联系人。模型、邮件、企业微信、短信与语音电话的配置及外发开关见[智能预警配置](ALERTS.md)。
 
 ## 重点栏目试点
 
@@ -59,6 +67,18 @@ python -m apps.workbench.bidmonitor_workbench.priority_audit --database /var/lib
 每个栏目有一条独立的核对规则，从官网首页提取最多 10 条公开的标题、日期和原文链接。定期运行 `priority_audit` 会取最近一小时的官网样本，到业务库逐条核对，生成已收录原文、同标题同日待核实和未匹配三个计数。官网禁止缓存或使用与会话有关的响应时，只留提取出的公告条目。缺少样本或页面结构改变会单列为核对失败。
 
 仅有可信发布时间的新增公告才参与延迟统计。深圳港集团和中盐集团的列表只显示日期，程序在首轮基线建立后，每次检查最多额外读取一篇当天首次看到的首页公告，从已核实的官网正文字段取时分。报表中另列首次基线、补采、只给出日期的公告及可计时样本数。内部报告“重点栏目复查.html”可直接在本机打开，旁边的逐条 CSV 保留原文链接。备份时将试点状态库及其旁边的 `.pages` 文件和业务库一起保存。
+
+## 共用服务器公告库
+
+团队账号在同一工作台登录后，共用同一个公告库。按条授权记录保存在账号库中。既有公告和后续入库的公告均可检索，管理员审核通过后，该账号可查看对应公告的来源链接。
+
+在采集服务器上另外核验普通账号体验时，指定现有业务库路径和独立的验证账号库。以下命令启动本机只读入口，采集由原服务继续负责。验证账号须在指定的账号库中创建。
+
+```sh
+BIDMONITOR_WORKBENCH_HOME=/var/lib/bidmonitor-review \
+BIDMONITOR_SECURITY_DB=/var/lib/bidmonitor-review/data/security.db \
+python run_workbench.py --port 18772 --shared-library /var/lib/bidmonitor/data/bids.db
+```
 
 ## 客户公告预览
 
@@ -81,7 +101,7 @@ python -m apps.workbench.bidmonitor_workbench.customer_receipts \
 
 ## 备份与恢复
 
-每天生成业务库和账号库的 SQLite 一致性快照，进行 `quick_check` 和 SHA-256 校验，成功后才发布快照目录。默认保留最近 7 个完整快照。失败产生的临时目录不会被当成成功备份。定时器只轮转该工具创建的 `snapshot-*` 目录，不删除原有手工备份。
+每天备份业务库、账号库以及已创建的预警库（账号库同目录的 `alerts.db`），分别生成 SQLite 一致性快照，进行 `quick_check` 和 SHA-256 校验，成功后才发布快照目录。默认保留最近 7 个完整快照。失败产生的临时目录不会被当成成功备份。定时器只轮转该工具创建的 `snapshot-*` 目录，不删除原有手工备份。
 
 ```bash
 python -m apps.workbench.bidmonitor_workbench.manage backup --destination /var/backups/bidmonitor --retention 7
@@ -89,7 +109,7 @@ python -m apps.workbench.bidmonitor_workbench.manage verify-backup /var/backups/
 python -m apps.workbench.bidmonitor_workbench.manage restore /var/backups/bidmonitor/snapshot-时间戳 --destination /var/lib/bidmonitor-restored
 ```
 
-应使用对应实例的数据目录环境变量运行命令（见 `deploy/workbench.env.example`）。恢复命令要求目标目录不存在，校验后才写入新目录，不覆盖正在使用的数据。恢复后原有登录会话全部失效。切换前停止业务服务，在新目录启动并验证记录和账号，再修改数据目录配置。保留原目录供回退。
+应使用对应实例的数据目录环境变量运行命令（见 `deploy/workbench.env.example`）。恢复命令要求目标目录不存在，校验后才写入新目录，不覆盖正在使用的数据。恢复后原有登录会话全部失效。预警联系人及规则会保留并停用。管理员核对收件人后可重新启用，从当时新入库的公告继续通知。旧版双库快照仍可恢复。切换前停止业务服务，在新目录启动并验证记录和账号，再修改数据目录配置。保留原目录供回退。
 
 本地快照不能防止整机/磁盘丢失。部署方应指定独立存储或异地备份目的地，并按数据保密要求配置访问及加密。交付工具不会在未配置目标时向外发送客户数据。
 

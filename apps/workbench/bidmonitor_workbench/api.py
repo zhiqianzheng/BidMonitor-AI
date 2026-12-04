@@ -30,13 +30,19 @@ from .collectors.detail import fetch_page
 from .collectors.ceec import parse_announcements
 from .collectors.government import SOURCE as GOVERNMENT_SOURCE, parse_announcements as parse_government
 from .storage.taxonomy import INDUSTRIES, CATEGORIES
+from .storage.source_visibility import FULL_ACCESS, SourceAccess, public_text
 from .collectors.sectors import SECTORS, INDUSTRY_SOURCE_SECTORS, matches_industry
 from .collectors.collection import CollectionService
+from .collectors.shared_reader import SharedCollectionReader
 from .collectors.feeds import collect_source
 
 from .deployment import deployment_mode, workspace_markup
+from .alert_api import alert_router
+from .alerts import AlertService
+from .alerts_providers import AlertProviders
+from .original_url import public_original_host
 from .version import VERSION
-from .security import SecurityStore, COOKIE, SESSION_SECONDS, RequestBodyLimitMiddleware
+from .security import SecurityStore, COOKIE, SESSION_SECONDS, RequestBodyLimitMiddleware, NoticeRequestLimitError
 from .paths import database_path, runtime_home
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -178,7 +184,15 @@ class UserUpdateInput(Input):
     role: Literal['admin','member','viewer']
 
 
-def create_app(db_path=None, security=None):
+class NoticeRequestInput(Input):
+    project_id: str = Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+
+
+class NoticeReviewInput(Input):
+    status: Literal['approved', 'revoked']
+
+
+def create_app(db_path=None, security=None, *, library_read_only=False):
     started_at = time.monotonic()
     deployment = deployment_mode()
 
@@ -187,7 +201,10 @@ def create_app(db_path=None, security=None):
         return HTMLResponse(workspace_markup(markup, deployment), headers={"Cache-Control": "no-store"})
 
     @asynccontextmanager
-    async def lifespan(app):
+    async def collection_lifespan():
+        if library_read_only:
+            yield
+            return
         collector.open()
         monitor_stop = threading.Event()
         def heartbeat():
@@ -219,14 +236,40 @@ def create_app(db_path=None, security=None):
             monitor.join(timeout=3)
             collector.close()
 
+    @asynccontextmanager
+    async def lifespan(app):
+        async with collection_lifespan():
+            if alerts is None:
+                yield
+                return
+            alerts.start()
+            try:
+                yield
+            finally:
+                await run_in_threadpool(alerts.stop)
+
     app = FastAPI(title="BidMonitor 团队工作台", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=3)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
-    store = WorkbenchStore(db_path or database_path())
-    store.import_legacy()
+    store = WorkbenchStore(db_path or database_path(), read_only=library_read_only)
+    if not library_read_only:
+        store.import_legacy()
     app.state.store = store
-    auth = None if security is False else (security or SecurityStore(os.environ.get('BIDMONITOR_SECURITY_DB', runtime_home() / 'data' / 'security.db')))
+    security_path = Path(os.environ.get('BIDMONITOR_SECURITY_DB', runtime_home() / 'data' / 'security.db'))
+    if library_read_only and security is not False:
+        account_path = Path(security.path) if security is not None else security_path
+        if account_path.exists() and account_path.samefile(store.db_path):
+            raise ValueError('账号库与共享公告库必须是不同文件')
+    auth = None if security is False else (security or SecurityStore(security_path))
     app.state.security = auth
+    alerts = None
+    if auth is not None:
+        alerts_path = Path(auth.path).with_name('alerts.db')
+        if alerts_path.exists() and any(alerts_path.samefile(path) for path in (store.db_path, auth.path)):
+            raise ValueError('预警库须与公告库和账号库分别存放')
+        providers = AlertProviders()
+        alerts = AlertService(WorkbenchStore(store.db_path, read_only=True), alerts_path, providers)
+        app.include_router(alert_router(alerts, providers))
     password_gate = asyncio.Semaphore(2)
     app.state.request_stats = {'requests': 0, 'errors': 0, 'slow_requests': 0}
     rate_lock, rates = threading.Lock(), {}
@@ -240,7 +283,10 @@ def create_app(db_path=None, security=None):
             meta_cache[key] = (time.monotonic(), value)
             return value
 
-    collector = CollectionService(store, runner=lambda source, stop, pages: collect_source(source, stop, pages, html_fetch=fetch_page))
+    if library_read_only:
+        collector = SharedCollectionReader(store)
+    else:
+        collector = CollectionService(store, runner=lambda source, stop, pages: collect_source(source, stop, pages, html_fetch=fetch_page))
     app.state.collector = collector
 
     @app.middleware("http")
@@ -248,7 +294,7 @@ def create_app(db_path=None, security=None):
         started = time.monotonic()
         request_id = uuid.uuid4().hex
         path, method = request.url.path, request.method
-        user = auth.session(request.cookies.get(COOKIE)) if auth else {'id':0,'username':'local','role':'admin','csrf':''}
+        user = auth.session(request.cookies.get(COOKIE)) if auth else {'id':0,'username':'local','role':'admin','source_access':True,'source_access_revision':'0','csrf':''}
         request.state.user = user
         if auth and (path.startswith('/api/') and path not in ('/api/health','/api/auth/login')):
             if not user:
@@ -258,7 +304,7 @@ def create_app(db_path=None, security=None):
                 await run_in_threadpool(auth.audit,user['id'],'permission_denied',path,403)
                 return JSONResponse({'detail':'需要管理员权限'},status_code=403)
             if method not in ('GET','HEAD','OPTIONS'):
-                if path not in ('/api/auth/logout','/api/auth/password') and user['role'] == 'viewer':
+                if path not in ('/api/auth/logout','/api/auth/password','/api/auth/source-requests') and user['role'] == 'viewer':
                     await run_in_threadpool(auth.audit,user['id'],'permission_denied',path,403)
                     return JSONResponse({'detail':'只读账号不能修改数据'},status_code=403)
                 import hmac
@@ -278,6 +324,10 @@ def create_app(db_path=None, security=None):
                     timestamps.append(tick)
         if auth and path == '/' and not user:
             return RedirectResponse('/login',status_code=303)
+        if library_read_only and method not in ('GET', 'HEAD', 'OPTIONS') and path.startswith('/api/'):
+            separate_store_operation = path.startswith(('/api/auth/', '/api/admin/users', '/api/admin/source-requests/', '/api/admin/alerts/'))
+            if not separate_store_operation:
+                return JSONResponse({'detail': '此入口以只读方式连接服务器公告库'}, status_code=403)
         response = await call_next(request)
         if method not in ('GET','HEAD','OPTIONS') and response.status_code < 400:
             with cache_lock:
@@ -356,7 +406,27 @@ def create_app(db_path=None, security=None):
 
     @app.get('/api/auth/me')
     def current_user(request: Request):
-        return {'user':{k:request.state.user[k] for k in ('id','username','role')},'csrf':request.state.user['csrf']}
+        fields = ('id', 'username', 'role', 'source_access', 'source_access_revision')
+        return {'user':{k:request.state.user[k] for k in fields},'csrf':request.state.user['csrf']}
+
+    @app.get('/api/auth/source-requests/{project_id}')
+    def notice_receipt(project_id: str, request: Request):
+        return auth.notice_receipt(request.state.user['id'], project_id) if auth else None
+
+    @app.post('/api/auth/source-requests')
+    def request_notice_access(body: NoticeRequestInput, request: Request):
+        if not auth:
+            raise HTTPException(400, '未启用账号服务')
+        with store.connection() as db:
+            notice = db.execute('SELECT title,url FROM projects WHERE id=? AND search_visible=1', (body.project_id,)).fetchone()
+        if not notice or not public_original_host(notice['url']):
+            raise HTTPException(404, '没有可解锁的公告原文')
+        try:
+            return auth.request_notice_access(request.state.user['id'], body.project_id, notice['title'])
+        except NoticeRequestLimitError as exc:
+            raise HTTPException(429, str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
 
     @app.post('/api/auth/logout')
     def logout(request: Request):
@@ -399,6 +469,21 @@ def create_app(db_path=None, security=None):
     def audit_events(limit: int = Query(100,ge=1,le=500)):
         return {'items':auth.audit_events(limit) if auth else []}
 
+    @app.get('/api/admin/source-requests')
+    def notice_requests(status: Literal['pending','approved','revoked'] = 'pending',
+                        limit: int = Query(50,ge=1,le=100), offset: int = Query(0,ge=0)):
+        return auth.notice_requests(status, limit, offset) if auth else {'items': [], 'total': 0}
+
+    @app.put('/api/admin/source-requests/{reference}')
+    def review_notice_request(reference: str, body: NoticeReviewInput, request: Request):
+        if not auth:
+            raise HTTPException(400, '未启用账号服务')
+        try:
+            auth.review_notice_request(request.state.user['id'], reference, body.status)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        return {'saved': True, 'id': reference, 'status': body.status}
+
     @app.get('/api/admin/health')
     def admin_health():
         import shutil
@@ -423,27 +508,50 @@ def create_app(db_path=None, security=None):
                 db.execute('SELECT key FROM workbench_settings LIMIT 1').fetchone()
         except Exception:
             return JSONResponse({'app':'bidmonitor-workbench','ready':False},status_code=503)
-        return {"app": "bidmonitor-workbench", "version": VERSION, "deployment": deployment, "ready":True}
+        return {"app": "bidmonitor-workbench", "version": VERSION, "deployment": deployment,
+                "ready": True, "library_read_only": library_read_only}
+
+    def notice_access(request):
+        user = request.state.user
+        if user['source_access']:
+            return FULL_ACCESS
+        return SourceAccess(states=auth.notice_access_states(user['id']))
 
     @app.get("/api/collection/status")
-    def collection_status():
-        return {"collection": collector.snapshot(), "schedule": collector.schedule_snapshot(),
-                "uptime_seconds": int(time.monotonic() - started_at)}
+    def collection_status(request: Request):
+        access = request.state.user['source_access']
+        job = collector.snapshot()
+        if not access:
+            job = {k: job[k] for k in ('running', 'count', 'completed', 'total', 'failures', 'started_at', 'finished_at') if k in job}
+            if job['running'] is None:
+                job['message'] = '暂时无法确认服务器采集状态'
+            else:
+                job['message'] = '正在采集' if job['running'] else '等待采集'
+        return {"collection": job, "schedule": schedule(request), "source_access": access,
+                "source_access_revision": request.state.user.get('source_access_revision', '0'),
+                "uptime_seconds": None if library_read_only else int(time.monotonic() - started_at)}
 
     @app.get("/api/meta")
-    def meta(compact: bool = False, include_sources: bool = False):
-        sources = cached('sources',30,collector.sources) if include_sources else []
+    def meta(request: Request, compact: bool = False, include_sources: bool = False):
+        access = request.state.user['source_access']
+        sources = cached('sources',30,collector.sources) if access and include_sources else []
         if compact:
             fields = {'id', 'name', 'search_name', 'sectors', 'province', 'kind', 'channel',
                       'status', 'enabled', 'stored_count', 'coverage', 'url', 'scope',
                       'message', 'last_attempt', 'last_success', 'retry_at', 'evidence_url', 'feed_url'}
             sources = [{k: v for k, v in source.items() if k in fields} for source in sources]
-        return cached('meta',15,store.meta) | collection_status() | {"source_config": SOURCE,
+        summary = cached('meta',15,store.meta)
+        if not access:
+            private_names = set(summary['sources'])
+            summary = summary | {'sources': [], 'runs': []}
+            for field in ('regions', 'industries', 'members'):
+                summary[field] = [value for value in summary[field] if value not in private_names and public_text(value) == value]
+        return summary | collection_status(request) | {"library_read_only": library_read_only, "source_config": SOURCE if access else {},
                                "source_configs": sources, "source_sectors": SECTORS, "source_industry_sectors": INDUSTRY_SOURCE_SECTORS, "scope": "all_industries",
                                "timezone": str(datetime.now().astimezone().tzinfo)}
 
-    def get_project(key):
-        item = store.project(key)
+    def get_project(request, key):
+        item = store.project(key, source_access=notice_access(request))
         if not item:
             raise KeyError(key)
         return item
@@ -454,7 +562,7 @@ def create_app(db_path=None, security=None):
         return collector.source_scope(industry, sector)
 
     @app.get("/api/projects")
-    def search(q: str = Query("", max_length=300), region: str = "", notice_type: list[str] | None = Query(None, max_length=100),
+    def search(request: Request, q: str = Query("", max_length=300), region: str = "", notice_type: list[str] | None = Query(None, max_length=100),
                source: str = "", date_from: date | None = None, date_to: date | None = None,
                scope: Literal["all", "title"] = "all", limit: int = Query(20, ge=1, le=100),
                offset: int = Query(0, ge=0), tracked: bool = False, industry: str = "", category: str = "",
@@ -462,66 +570,79 @@ def create_app(db_path=None, security=None):
                refine: str = Query("", max_length=300), source_sector: str = ""):
         if date_from and date_to and date_from > date_to:
             raise ValueError("开始日期不能晚于结束日期")
+        access = notice_access(request)
+        if source and not access.all_sources:
+            raise HTTPException(403, '解锁后可按网站来源筛选')
         sources = query_source_scope(industry, source_sector)
         return store.search(q, region, notice_type, source, str(date_from or ""), str(date_to or ""),
                             scope, limit, offset, tracked, industry, category, availability, refine,
                             source_ids=sources['ids'] if sources is not None else None,
-                            source_names=sources['names'] if sources is not None else ())
+                            source_names=sources['names'] if sources is not None else (), source_access=access)
 
     @app.get("/api/export")
-    def export(q: str = "", region: str = "", notice_type: list[str] | None = Query(None, max_length=100), source: str = "",
+    def export(request: Request, q: str = "", region: str = "", notice_type: list[str] | None = Query(None, max_length=100), source: str = "",
                date_from: date | None = None, date_to: date | None = None,
                scope: Literal["all", "title"] = "all", tracked: bool = False, industry: str = "", category: str = "",
                availability: Literal["active", "open", "unknown", "closed", "all"] = "all",
                refine: str = Query("", max_length=300), source_sector: str = ""):
         if date_from and date_to and date_from > date_to:
             raise ValueError("开始日期不能晚于结束日期")
+        access = notice_access(request)
+        if source and not access.all_sources:
+            raise HTTPException(403, '解锁后可按网站来源筛选')
         sources = query_source_scope(industry, source_sector)
         rows = store.search(q, region, notice_type, source, str(date_from or ""), str(date_to or ""),
                             scope, 10000, 0, tracked, industry, category, availability, refine,
                             source_ids=sources['ids'] if sources is not None else None,
-                            source_names=sources['names'] if sources is not None else ())["items"]
+                            source_names=sources['names'] if sources is not None else (), source_access=access)["items"]
         stream = io.StringIO(newline="")
         writer = csv.writer(stream)
-        writer.writerow(["标题", "原始URL", "公告发布时间"])
+        columns = {"title": "标题", "url": "原始URL", "published_at": "公告发布时间"}
+        if not access.all_sources and not any(row.get('source_access') for row in rows):
+            del columns["url"]
+        writer.writerow(columns.values())
         for row in rows:
-            values = [str(row.get(k) or "") for k in ("title", "url", "published_at")]
+            values = [str(row.get(k) or "") for k in columns]
             writer.writerow(["'" + v if v.lstrip().startswith(("=", "+", "-", "@")) else v for v in values])
         return Response("\ufeff" + stream.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": "attachment; filename=bidmonitor-projects.csv"})
 
     @app.post("/api/projects", status_code=201)
-    def add_project(body: ProjectInput):
+    def add_project(request: Request, body: ProjectInput):
         key, created = store.upsert_project(body.model_dump())
-        return {"project": get_project(key), "created": created}
+        return {"project": get_project(request, key), "created": created}
 
     @app.get("/api/projects/{key}")
-    def detail(key: str):
-        return get_project(key)
+    def detail(request: Request, key: str):
+        return get_project(request, key)
 
     @app.patch("/api/projects/{key}")
-    def edit_project(key: str, body: ProjectEditInput):
+    def edit_project(request: Request, key: str, body: ProjectEditInput):
         changes = body.model_dump(exclude_unset=True, exclude={"expected_revision"})
-        return {"project": store.edit_project(key, changes, body.expected_revision), "created": False}
+        access = notice_access(request)
+        if not access.allows(key) and ('url' in changes or 'source' in changes):
+            raise HTTPException(403, '解锁后可管理原文来源')
+        return {"project": store.edit_project(key, changes, body.expected_revision, source_access=access), "created": False}
 
     @app.post("/api/projects/{key}/detail")
-    def refresh_detail(key: str):
-        get_project(key)
+    def refresh_detail(request: Request, key: str):
+        get_project(request, key)
         raise HTTPException(410, "工作台仅收录标题、原始链接和发布时间，请打开原始链接查看公告")
 
     @app.post("/api/projects/{key}/lead")
-    def convert(key: str, body: OwnerInput):
+    def convert(request: Request, key: str, body: OwnerInput):
         lead, created = store.create_lead(key, body.owner)
-        return {"id": lead, "created": created, "project": get_project(key)}
+        return {"id": lead, "created": created, "project": get_project(request, key)}
 
     @app.get("/api/leads")
-    def leads(owner: str = "", stage: str = "", q: str = "", due: bool = False):
-        rows = store.leads(owner, stage, q, due)
+    def leads(request: Request, owner: str = "", stage: str = "", q: str = "", due: bool = False):
+        rows = store.leads(owner, stage, q, due, source_access=notice_access(request))
         return {"items": rows, "total": len(rows)}
 
     @app.patch("/api/leads/{key}")
-    def edit_lead(key: str, body: LeadInput):
-        return store.update_lead(key, body.model_dump(exclude_unset=True, exclude={"version"}), body.version)
+    def edit_lead(request: Request, key: str, body: LeadInput):
+        return store.update_lead(key, body.model_dump(exclude_unset=True, exclude={"version"}), body.version,
+                                 source_access=notice_access(request))
 
     @app.post("/api/leads/{key}/notes", status_code=201)
     def add_note(key: str, body: NoteInput):
@@ -538,7 +659,9 @@ def create_app(db_path=None, security=None):
         return collector.import_sources(body.csv)
 
     @app.get("/api/sources")
-    def sources(industry: str = "", sector: str = "", summary: bool = False):
+    def sources(request: Request, industry: str = "", sector: str = "", summary: bool = False):
+        if not request.state.user['source_access']:
+            return {"items": []}
         rows = [s for s in cached('sources',30,collector.sources) if matches_industry(s, industry) and matches_industry(s, sector)]
         if summary:
             fields = {'id','name','search_name','sectors','province','kind','channel','status','enabled','stored_count','coverage','url'}
@@ -546,7 +669,9 @@ def create_app(db_path=None, security=None):
         return {"items": rows}
 
     @app.get('/api/sources/details')
-    def source_details(ids: list[str] = Query(min_length=1,max_length=100)):
+    def source_details(request: Request, ids: list[str] = Query(min_length=1,max_length=100)):
+        if not request.state.user['source_access']:
+            return {"items": []}
         if any(len(key)>100 for key in ids):
             raise ValueError('来源编号过长')
         wanted=set(ids)
@@ -561,8 +686,11 @@ def create_app(db_path=None, security=None):
         return collector.start(key, industry=industry, sector=sector)
 
     @app.get("/api/schedule")
-    def schedule():
-        return collector.schedule_snapshot()
+    def schedule(request: Request):
+        schedule_data = collector.schedule_snapshot()
+        if request.state.user['source_access']:
+            return schedule_data
+        return {k: schedule_data[k] for k in ('enabled', 'continuous', 'interval_minutes', 'pages_per_source', 'next_run', 'last_run')}
 
     @app.put("/api/schedule")
     def configure_schedule(body: ScheduleInput):

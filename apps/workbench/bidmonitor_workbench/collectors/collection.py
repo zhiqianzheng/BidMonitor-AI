@@ -28,16 +28,40 @@ def future(minutes):
     return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat(timespec='seconds')
 
 
+def load_source_catalogue(store, sources=None):
+    built_in = sources if sources is not None else catalogue()
+    rows = {s['id']: dict(s) for s in built_in if not excluded_aggregator_source(s)}
+    for source in store.setting('custom_sources', []):
+        if not excluded_aggregator_source(source):
+            rows[source['id']] = rows.get(source['id'], {}) | source
+    for source in rows.values():
+        source['sectors'] = source_sectors(source)
+    return rows
+
+
+def source_rows(store, sources):
+    with store.connection() as db:
+        health = {r['id']: dict(r) for r in db.execute('SELECT * FROM workbench_sources')}
+    coverage = store.setting('source_coverage', {})
+    rows = []
+    for source in sources:
+        status = health.get(source['id'])
+        if status is not None:
+            rows.append(source | status | coverage.get(source['id'], {}) | {
+                'enabled': bool(status['enabled']), 'stored_count': status['stored_count']})
+    return rows
+
+
+def filter_source_scope(sources, industry, sector):
+    matched = [s for s in sources if matches_industry(s, industry) and matches_industry(s, sector)]
+    return {'ids': [s['id'] for s in matched],
+            'names': sorted({name for s in matched for name in source_names(s)})}
+
+
 class CollectionService:
     def __init__(self, store, runner=collect_source, sources=None):
         self.store, self.runner = store, runner
-        self.catalogue = {s['id']: s for s in (sources if sources is not None else catalogue()) if not excluded_aggregator_source(s)}
-        for source in store.setting('custom_sources', []):
-            if excluded_aggregator_source(source):
-                continue
-            self.catalogue[source['id']] = self.catalogue.get(source['id'], {}) | source
-        for source in self.catalogue.values():
-            source['sectors'] = source_sectors(source)
+        self.catalogue = load_source_catalogue(store, sources)
         self.lock, self.national_lock = threading.RLock(), threading.Lock()
         self.stop, self.closed, self.wake = threading.Event(), threading.Event(), threading.Event()
         self.worker = self.scheduler = None
@@ -209,18 +233,11 @@ class CollectionService:
     def sources(self):
         with self.lock:
             catalogue = list(self.catalogue.values())
-        with self.store.connection() as db:
-            health = {r['id']: dict(r) for r in db.execute('SELECT * FROM workbench_sources')}
-        coverage = self.store.setting('source_coverage', {})
-        return [s | health[s['id']] | coverage.get(s['id'], {}) | {'enabled': bool(health[s['id']]['enabled']),
-                                       'stored_count': health[s['id']]['stored_count']} for s in catalogue]
+        return source_rows(self.store, catalogue)
 
     def source_scope(self, industry='', sector=''):
         with self.lock:
-            sources = [s for s in self.catalogue.values()
-                       if matches_industry(s, industry) and matches_industry(s, sector)]
-        return {'ids': [s['id'] for s in sources],
-                'names': sorted({name for s in sources for name in source_names(s)})}
+            return filter_source_scope(self.catalogue.values(), industry, sector)
 
     def schedule_snapshot(self):
         with self.lock:

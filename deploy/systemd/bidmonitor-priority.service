@@ -24,6 +24,7 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/bidmonitor/data
+InaccessiblePaths=-/var/lib/bidmonitor/data/alerts.db -/var/lib/bidmonitor/data/alerts.db-wal -/var/lib/bidmonitor/data/alerts.db-shm -/var/lib/bidmonitor/data/alerts.db.worker
 InaccessiblePaths=-/etc/bidmonitor -/var/lib/bidmonitor/data/security.db -/var/lib/bidmonitor/data/security.db-wal -/var/lib/bidmonitor/data/security.db-shm
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 

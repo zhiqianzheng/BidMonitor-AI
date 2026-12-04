@@ -15,6 +15,18 @@ from .paths import database_path, runtime_home
 from .security import SecurityStore
 
 
+BACKUP_TABLES = {
+    'bids.db': ('projects', 'leads', 'lead_notes', 'workbench_sources', 'project_sources'),
+    'security.db': ('users', 'audit_events'),
+    'alerts.db': ('alert_contacts', 'alert_events', 'alert_creations'),
+}
+
+
+def valid_backup_inventory(manifest):
+    expected = {1: {'bids.db', 'security.db'}, 2: set(BACKUP_TABLES)}.get(manifest.get('format'))
+    return expected is not None and set(manifest.get('files', {})) == expected
+
+
 def security_path():
     return Path(os.environ.get('BIDMONITOR_SECURITY_DB',runtime_home()/'data'/'security.db'))
 
@@ -28,6 +40,9 @@ def digest(path):
 
 
 def backup(destination, databases, retention=0):
+    version = 2 if 'alerts.db' in databases else 1
+    if not valid_backup_inventory({'format': version, 'files': databases}):
+        raise ValueError('备份所需的数据库不齐全')
     root=Path(destination);root.mkdir(parents=True,exist_ok=True,mode=0o700)
     os.chmod(root,0o700)
     estimated=0
@@ -46,18 +61,17 @@ def backup(destination, databases, retention=0):
             if not path.is_file():
                 raise ValueError(f'缺少数据库：{name}')
             target=work/name
-            with sqlite3.connect('file:'+str(path)+'?mode=ro',uri=True) as source,sqlite3.connect(target) as output:
+            with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True) as source,sqlite3.connect(target) as output:
                 # Pin one WAL read snapshot so live writes cannot restart each backup step.
                 source.execute('BEGIN')
                 source.execute('SELECT name FROM sqlite_master LIMIT 1').fetchone()
                 source.backup(output,pages=4096,sleep=.01)
-                tables=('projects','leads','lead_notes','workbench_sources','project_sources') if name=='bids.db' else ('users','audit_events')
-                counts={table:source.execute('SELECT count(*) FROM '+table).fetchone()[0] for table in tables}
+                counts={table:source.execute('SELECT count(*) FROM '+table).fetchone()[0] for table in BACKUP_TABLES[name]}
                 if output.execute('PRAGMA quick_check').fetchone()[0]!='ok':
                     raise ValueError(f'备份完整性检查失败：{name}')
             os.chmod(target,0o600)
             files[name]={'sha256':digest(target),'bytes':target.stat().st_size,'counts':counts}
-        manifest={'format':1,'created_at':datetime.now(timezone.utc).isoformat(),'files':files}
+        manifest={'format':version,'created_at':datetime.now(timezone.utc).isoformat(),'files':files}
         (work/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n')
         os.chmod(work/'manifest.json',0o600)
         final=root/('snapshot-'+timestamp);work.rename(final)
@@ -73,7 +87,7 @@ def backup(destination, databases, retention=0):
 
 def _snapshot_manifest(root):
     manifest=json.loads((root/'manifest.json').read_text())
-    if manifest.get('format')!=1 or set(manifest.get('files',{}))!={'bids.db','security.db'}:
+    if not valid_backup_inventory(manifest):
         raise ValueError('不支持的备份格式')
     return manifest
 
@@ -148,6 +162,10 @@ def restore(snapshot,destination):
             os.chmod(copied, 0o600)
         with closing(sqlite3.connect(data / 'security.db')) as db, db:
             db.execute('DELETE FROM sessions')
+        if 'alerts.db' in manifest['files']:
+            from .alerts import pause_restored_alerts
+            with closing(sqlite3.connect(data / 'alerts.db')) as db, db:
+                pause_restored_alerts(db)
         for name in manifest['files']:
             with (data / name).open('rb+') as stream:
                 os.fsync(stream.fileno())
@@ -183,7 +201,11 @@ def main():
         print('账号操作完成：'+args.username)
     elif args.command=='backup':
         if args.retention<0:raise SystemExit('retention 不能为负数')
-        print(backup(args.destination,{'bids.db':database_path(),'security.db':security_path()},args.retention))
+        databases = {'bids.db': database_path(), 'security.db': security_path()}
+        alerts_path = databases['security.db'].with_name('alerts.db')
+        if alerts_path.is_file():
+            databases['alerts.db'] = alerts_path
+        print(backup(args.destination, databases, args.retention))
     elif args.command=='verify-backup':
         verify_snapshot(args.snapshot);print('备份校验通过')
     elif args.command=='restore':

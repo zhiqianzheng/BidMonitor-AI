@@ -45,9 +45,12 @@ def run(archive,python):
                     assert metadata.json()['projects']==0
                     assert not metadata.json()['source_configs']
                     assert client.get('/api/admin/users').status_code==200
+                    alerts = client.get('/api/admin/alerts')
+                    alerts.raise_for_status()
+                    assert alerts.json()['contacts'] == [] and alerts.json()['outbound_enabled'] is False
                     assert client.post('/api/auth/logout',headers={'X-CSRF-Token':csrf}).status_code==200
                     assert client.get('/api/projects').status_code==401
-                    return {'unpacked_manifest':True,'fresh_database':True,'anonymous_denied':True,'login':True,'metadata':True,'accounts':True,'logout':True,'business_records_inserted':0}
+                    return {'unpacked_manifest':True,'fresh_database':True,'anonymous_denied':True,'login':True,'metadata':True,'accounts':True,'alerts':True,'logout':True,'business_records_inserted':0}
             finally:
                 process.terminate()
                 try:process.wait(timeout=15)
