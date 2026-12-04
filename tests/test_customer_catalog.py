@@ -61,6 +61,15 @@ class PublicCatalogTests(unittest.TestCase):
         key = self.put('工程招标公告', 'https://www.0566yc.com/notice/8', 'exchange')
         self.assertEqual(self.catalog.get_notice(key)['platform_location'], '')
 
+    def test_search_matches_the_displayed_title_when_terms_are_joined_or_inferred(self):
+        key = self.put('星桥一期阻燃胶带年度补充询比采购（二次）', 'https://www.0566yc.com/notice/2')
+        inferred = self.put('星桥一期', 'https://www.0566yc.com/notice/3')
+        for notice_id in (key, inferred):
+            preview = self.catalog.get_notice(notice_id)
+            self.assertNotIn('星桥', preview['title'])
+            self.assertEqual(self.catalog.list_notices(preview['title'])['items'], [preview])
+        self.assertEqual(self.catalog.list_notices('星桥一期')['items'], [])
+
     def test_location_uses_original_domain_and_does_not_guess_from_the_notice(self):
         key = self.put('安徽省池州市设备采购公告', 'https://other-domain.example.org/p/74', 'agency')
         self.assertEqual(self.catalog.get_notice(key)['platform_location'], '')

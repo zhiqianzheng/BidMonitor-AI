@@ -210,15 +210,7 @@ async function refreshMeta() {
     $('#projectResults').replaceChildren();
     $('#leadRows').replaceChildren();
     await route();
-    const form = $('#projectForm');
-    if ($('#projectDialog').open && state.project && form.dataset.editing === state.project.id && sourceLocked(state.project)) {
-      form.elements.url.value = '';
-      form.elements.source.value = '';
-      form.elements.source.disabled = true;
-      const old = JSON.parse(form.dataset.originalValues);
-      delete old.source;
-      form.dataset.originalValues = JSON.stringify(old);
-    }
+    if ($('#projectDialog').open && $('#projectForm').dataset.editing) clearProjectEdit();
     if (drafts && drafts.project === state.project?.id) {
       drafts.fields.forEach(([id, name, value]) => { const field = document.getElementById(id)?.elements.namedItem(name); if (field) field.value = value; });
     }
@@ -335,7 +327,7 @@ function noticeArticle(project) {
     `<div class="info-item"><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('');
   const text = project.content?.trim();
   return `${facts ? `<dl class="info-grid notice-facts">${facts}</dl>` : ''}
-    <h3>公告正文</h3>${text ? `<p class="article-content">${esc(text)}</p>` : '<p class="muted">暂未收录正文。</p>'}`;
+    <h3>公告正文</h3>${text ? `<p class="article-content">${esc(text)}</p>` : sourceLocked(project) ? '<p class="muted">解锁后可查看完整标题及原文链接。</p>' : '<p class="muted">暂未收录正文。</p>'}`;
 }
 
 function renderDetail() {
@@ -390,6 +382,7 @@ document.addEventListener('click', event => {
     }
     form.elements.url.disabled = true;
     form.elements.source.disabled = sourceLocked(p);
+    form.elements.title.disabled = sourceLocked(p);
     if (sourceLocked(p)) {
       form.elements.url.value = '';
       form.elements.source.value = '';
@@ -404,7 +397,10 @@ document.addEventListener('click', event => {
 document.addEventListener('submit', event => {
   if (event.target.id === 'leadForm') {
     event.preventDefault(); const form = event.target, p = state.project;
-    const values = {...Object.fromEntries(new FormData(form)), version:p.lead.version};
+    const values = {stage:form.elements.stage.value, version:p.lead.version};
+    for (const field of form.elements) {
+      if (field.name && !field.disabled && field.value !== initialFieldValue(field)) values[field.name] = field.value;
+    }
     busy($('button[type=submit]',form), async () => {
       const updated = await api('/api/leads/'+p.lead.id,'PATCH',values);
       if (state.project?.id === p.id) { state.project = updated; renderDetail(); }
@@ -445,7 +441,18 @@ $('#refreshLeads').addEventListener('click', e => busy(e.currentTarget, refreshL
 for (const id of ['leadOwner','leadStage','dueOnly']) $('#'+id).addEventListener('change',loadLeads);
 let leadTimer; $('#leadQuery').addEventListener('input', () => { clearTimeout(leadTimer); leadTimer = setTimeout(loadLeads,250); });
 $('#memberForm').addEventListener('submit', e => { e.preventDefault(); const form = e.currentTarget; busy($('button',form),async () => { await api('/api/members','POST',Object.fromEntries(new FormData(form))); form.reset(); await refreshMeta(); toast('成员已添加'); }); });
-$('#addProjectButton').addEventListener('click', () => { const form = $('#projectForm'); form.reset(); delete form.dataset.editing; delete form.dataset.originalValues; form.elements.url.disabled = false; form.elements.source.disabled = false; $('.dialog-heading h2').textContent = '录入项目'; $('#projectDialog').showModal(); });
+function clearProjectEdit() {
+  const form = $('#projectForm');
+  $('#projectDialog').close();
+  form.reset();
+  for (const key of ['editing', 'originalValues', 'revision']) delete form.dataset[key];
+  for (const field of ['url', 'source', 'title']) form.elements[field].disabled = false;
+}
+$('#addProjectButton').addEventListener('click', () => {
+  clearProjectEdit();
+  $('.dialog-heading h2').textContent = '录入项目';
+  $('#projectDialog').showModal();
+});
 $('#closeProject').addEventListener('click', () => $('#projectDialog').close());
 $('#projectForm').addEventListener('submit', e => {
   e.preventDefault();
@@ -604,14 +611,13 @@ function updateAccess(allowed) {
   }
   $('#source').value = '';
   $('#sourceSector').value = '';
-  if ($('#projectDialog').open && $('#projectForm').dataset.editing && !allowed) {
-    const form = $('#projectForm');
-    form.elements.url.value = '';
-    form.elements.source.value = '';
-    form.elements.source.disabled = true;
-  }
+  if ($('#projectDialog').open && $('#projectForm').dataset.editing && !allowed) clearProjectEdit();
   applyPermissions();
   return true;
+}
+function initialFieldValue(field) {
+  if (field.tagName === 'SELECT') return [...field.options].find(o => o.defaultSelected)?.value ?? field.options[0]?.value;
+  return field.defaultValue;
 }
 function followDrafts() {
   if (!$('#detailDialog').open || !state.project) return null;
@@ -619,9 +625,7 @@ function followDrafts() {
   for (const id of ['leadForm', 'noteForm']) {
     for (const field of document.getElementById(id)?.elements || []) {
       if (!field.name || field.disabled) continue;
-      const initial = field.tagName === 'SELECT' ?
-        [...field.options].find(o => o.defaultSelected)?.value ?? field.options[0]?.value : field.defaultValue;
-      if (field.value !== initial) fields.push([id, field.name, field.value]);
+      if (field.value !== initialFieldValue(field)) fields.push([id, field.name, field.value]);
     }
   }
   return {project:state.project.id, fields};
@@ -630,7 +634,7 @@ function applyPermissions() {
   if (!currentAccount) return;
   const admin=currentAccount.role==='admin';
   document.body.dataset.sourceAccess = hasSourceAccess() ? 'unlocked' : 'locked';
-  $('#searchSourceHelp').textContent = hasSourceAccess() ? '公告详情以原站信息为准' : '公告原文按条解锁';
+  $('#searchSourceHelp').textContent = hasSourceAccess() ? '公告详情以原站信息为准' : '当前显示采购摘要，完整标题与原文按条解锁';
   for (const id of ['collectButton','settingsCollect','provincialCollect','stopCollect','scheduleEnabled','scheduleContinuous','scheduleInterval','schedulePages']) {
     const node=$('#'+id); if (node && !admin) node.disabled=true;
   }
@@ -714,7 +718,7 @@ function renderSourceRequest(project) {
   const status = project.source_access_status || (sourceLocked(project) ? 'locked' : 'approved');
   const reference = project.source_request_id || requestReferences.get(project.id);
   const description = {
-    locked:'提交申请后，请联系创建账号的管理员办理付款。核款通过即可查看这条公告的来源和原文。',
+    locked:'提交申请后，请联系创建账号的管理员办理付款。核款通过后即可查看这条公告的完整标题、来源和原文。',
     pending:`申请已提交。请用账号「${currentAccount.username}」和管理员核对付款。`,
     approved:'本条公告原文已开通。',
     revoked:'管理员已收回本条公告的原文权限。需要再次查看时，可重新申请。'

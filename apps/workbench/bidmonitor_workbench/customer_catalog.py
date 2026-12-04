@@ -1,6 +1,5 @@
 """Read-only notice previews for people outside the collection workbench."""
 import json
-import re
 import sqlite3
 import threading
 import time
@@ -11,7 +10,7 @@ from pathlib import Path
 from .collectors.sources import catalogue
 from .original_url import public_original_host
 from .source_policy import excluded_aggregator_source
-from .storage.source_visibility import public_text
+from .storage.notice_title import locked_search_anchor, summarize_locked_title
 from .storage.public_region import common_platform_location, source_platform_location
 
 
@@ -19,7 +18,7 @@ from .storage.public_region import common_platform_location, source_platform_loc
 _PUBLISHED = """p.search_visible=1 AND valid_original(p.url)
     AND EXISTS (SELECT 1 FROM project_sources ps
                 WHERE ps.project_id=p.id AND known_source(ps.source_id))"""
-_PLATFORM_NAME = re.compile(r'(?:采购网|交易网|招标网|交易平台|采购平台|交易中心|采购中心|有限公司|交易系统)$')
+_NOTICE_FIELDS = 'p.id,p.title,p.url,p.source,p.purchaser,p.agency,p.project_no,p.category,p.notice_type'
 
 
 class CustomerCatalog:
@@ -66,7 +65,7 @@ class CustomerCatalog:
         db.create_function('valid_original', 1, lambda url: bool(public_original_host(url)), deterministic=True)
         return registry
 
-    def _previews(self, db, rows, registry):
+    def _previews(self, db, rows, registry, authorized_ids):
         if not rows:
             return []
         ids = [row['id'] for row in rows]
@@ -81,13 +80,16 @@ class CustomerCatalog:
             origin = public_original_host(row['url'])
             sources = matches[row['id']]
             locations = [location for _, location, hosts in sources if origin in hosts]
-            names = {name for name, _, _ in sources if len(name) >= 6 and _PLATFORM_NAME.search(name)}
-            names.add(origin)
-            title = public_text(row['title'], sorted(names, key=len, reverse=True))
+            title = row['title']
+            if row['id'] not in authorized_ids:
+                names = {name for name, _, _ in sources}
+                names.update((row['source'], row['project_no'], origin))
+                title = summarize_locked_title(title, purchaser=row['purchaser'], agency=row['agency'],
+                                               category=row['category'], notice_type=row['notice_type'], names=names)
             previews.append({'id': row['id'], 'title': title, 'platform_location': common_platform_location(locations)})
         return previews
 
-    def list_notices(self, q='', offset=0, limit=20):
+    def list_notices(self, q='', offset=0, limit=20, *, authorized_ids=frozenset()):
         if not isinstance(q, str) or len(q) > 300 or not 0 <= offset or not 1 <= limit <= 100:
             raise ValueError('查询参数无效')
         words = q.split()
@@ -95,7 +97,16 @@ class CustomerCatalog:
             raise ValueError('关键词最多 12 个')
         clauses = [_PUBLISHED]
         args = []
-        for word in words:
+        tables = 'projects p'
+        candidates = [locked_search_anchor(word) for word in words]
+        if None in candidates:
+            # A private-only word can match only titles this browser has unlocked.
+            if not authorized_ids:
+                return {'items': [], 'has_more': False}
+            tables = 'json_each(?) grants CROSS JOIN projects p ON p.id=grants.value'
+            args.append(json.dumps(tuple(authorized_ids)))
+            candidates = ()
+        for word in dict.fromkeys(filter(None, candidates)):
             if len(word) >= 3:
                 clauses.append('p.rowid IN (SELECT rowid FROM projects_fts WHERE projects_fts MATCH ?)')
                 args.append('"' + word.replace('"', '""') + '"')
@@ -103,21 +114,20 @@ class CustomerCatalog:
                 clauses.append("p.title LIKE ? ESCAPE '\\'")
                 escaped = word.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
                 args.append('%' + escaped + '%')
-        sql = ('SELECT p.id,p.title,p.url FROM projects p WHERE ' + ' AND '.join(clauses)
+        sql = (f'SELECT {_NOTICE_FIELDS} FROM {tables} WHERE ' + ' AND '.join(clauses)
                + ' ORDER BY p.published_at DESC,p.created_at DESC,p.id')
         with closing(self._connect()) as db:
             registry = self._prepare(db)
             if not words:
                 rows = db.execute(sql + ' LIMIT ? OFFSET ?', (*args, limit + 1, offset)).fetchall()
-                return {'items': self._previews(db, rows[:limit], registry), 'has_more': len(rows) > limit}
-            # The title index narrows the candidates. Count/paginate only matches in
-            # the public title so masked URLs and platform labels cannot be queried.
+                return {'items': self._previews(db, rows[:limit], registry, authorized_ids), 'has_more': len(rows) > limit}
+            # Count and paginate only matches in the title shown to this browser.
             items = []
             remaining = offset
             lowered = [word.casefold() for word in words]
             cursor = db.execute(sql, args)
             while batch := cursor.fetchmany(64):
-                for item in self._previews(db, batch, registry):
+                for item in self._previews(db, batch, registry, authorized_ids):
                     title = item['title'].casefold()
                     if not all(word in title for word in lowered):
                         continue
@@ -129,11 +139,11 @@ class CustomerCatalog:
                         items.append(item)
             return {'items': items, 'has_more': False}
 
-    def get_notice(self, key):
+    def get_notice(self, key, *, authorized=False):
         with closing(self._connect()) as db:
             registry = self._prepare(db)
-            rows = db.execute('SELECT p.id,p.title,p.url FROM projects p WHERE p.id=? AND ' + _PUBLISHED, (key,)).fetchall()
-            return self._previews(db, rows, registry)[0] if rows else None
+            rows = db.execute(f'SELECT {_NOTICE_FIELDS} FROM projects p WHERE p.id=? AND ' + _PUBLISHED, (key,)).fetchall()
+            return self._previews(db, rows, registry, (key,) if authorized else ())[0] if rows else None
 
     def original(self, key):
         """Called only after the customer's entitlement is verified by the server."""

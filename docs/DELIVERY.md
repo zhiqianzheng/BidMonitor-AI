@@ -39,7 +39,7 @@
    python3 deploy/install_native.py --public-origin https://bids.example.com
    ```
 
-   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.2.1`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
+   安装器使用独立的 `bidmonitor` 系统账号；代码位于 `/opt/bidmonitor/releases/2.2.2`，配置位于 `/etc/bidmonitor/workbench.env`，数据位于 `/var/lib/bidmonitor`。密码通过终端隐藏输入。自动化安装可以传入仅管理员可读的 `--admin-password-file`，禁止将密码直接放在命令行。
 3. 安装器按锁定版本和包哈希安装依赖，备份已有数据、执行添加式数据库迁移，并安装主服务、网关、备份和监控定时器。同版本目录不会被覆盖。
 4. 将域名解析到服务器，配置 HTTPS 入口。`deploy/Caddyfile` 提供 Caddy 示例，将 HTTPS 请求转发至 `127.0.0.1:18768`。配置中的域名必须与 `BIDMONITOR_PUBLIC_ORIGIN` 完全一致。不要把 8765 或 18768 端口直接开放到公网。TLS 入口由部署方配置，不会擅自覆盖已有的反向代理或其他网站。
 5. 执行下文验收，再邀请真实用户登录。正式服务应使用专用服务器；本机 Tailscale 体验地址不提供生产可用性承诺。
@@ -79,6 +79,12 @@ BIDMONITOR_WORKBENCH_HOME=/var/lib/bidmonitor-review \
 BIDMONITOR_SECURITY_DB=/var/lib/bidmonitor-review/data/security.db \
 python run_workbench.py --port 18772 --shared-library /var/lib/bidmonitor/data/bids.db
 ```
+
+### 保持原采集进程运行并升级网页
+
+登录工作台可用 `--external-collector /实际路径/bids.db` 连接正在采集的业务库。网页和采集进程共用原账号库 `BIDMONITOR_SECURITY_DB`。网页进程支持团队跟进与公告解锁。网关的 `BIDMONITOR_UPSTREAM` 指向新网页，`BIDMONITOR_COLLECTION_UPSTREAM` 指向原采集服务的回环 HTTP 地址。运行在用户级 systemd 下时，将网页的 `BIDMONITOR_COLLECTOR_USER_UNIT` 设为原采集单元名，即可显示采集进程的运行时长。
+
+首次运行新版会为历史公告分批生成可公开的标题摘要。普通账号在搜索、详情与导出中看到相同的摘要。管理员核款批准后，只有获批账号能看到对应公告的原题、单位和来源链接。取消授权后恢复摘要。
 
 ## 客户公告预览
 

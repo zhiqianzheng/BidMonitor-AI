@@ -15,6 +15,9 @@ ORIGIN = 'https://preview.example'
 PREFIX = '/notices'
 SOURCE_NAME = '亿川项目咨询集团有限公司'
 FIRST_URL = 'https://www.0566yc.com/notices/original-one'
+PURCHASER = '百川研究院'
+PROJECT_NAME = '星桥一期'
+FIRST_TITLE = f'{PURCHASER}{PROJECT_NAME}校园设备采购公告'
 
 
 class CustomerPreviewHTTPTests(unittest.TestCase):
@@ -33,10 +36,11 @@ class CustomerPreviewHTTPTests(unittest.TestCase):
             db.execute('INSERT INTO workbench_sources(id) VALUES (?)', (source['id'],))
             self.store.set_setting('custom_sources', [source], db=db)
         self.first, _ = self.store.upsert_project({
-            'title': '校园设备采购公告', 'url': FIRST_URL, 'source': SOURCE_NAME, 'content': '内部跟进资料',
+            'title': FIRST_TITLE, 'url': FIRST_URL, 'source': SOURCE_NAME, 'content': '内部跟进资料',
+            'purchaser': PURCHASER,
         }, source_id='agency')
         self.second, _ = self.store.upsert_project({
-            'title': '食堂改建招标公告', 'url': 'https://www.0566yc.com/notices/original-two',
+            'title': f'{PROJECT_NAME}食堂改建招标公告', 'url': 'https://www.0566yc.com/notices/original-two',
         }, source_id='agency')
         self.private, _ = self.store.upsert_project({'title': '手工录入的客户项目', 'url': 'https://offline.example/private'})
         self.notice = f'{PREFIX}/notice/{self.first}'
@@ -52,7 +56,7 @@ class CustomerPreviewHTTPTests(unittest.TestCase):
 
     def assert_locked_response(self, response):
         self.assertNotIn('location', response.headers)
-        for private in (SOURCE_NAME, '0566yc.com', 'original-one', '内部跟进资料', '手工录入的客户项目'):
+        for private in (PURCHASER, PROJECT_NAME, SOURCE_NAME, '0566yc.com', 'original-one', '内部跟进资料', '手工录入的客户项目'):
             self.assertNotIn(private, response.text)
 
     def test_list_is_public_projection_and_workbench_endpoints_are_absent(self):
@@ -68,6 +72,9 @@ class CustomerPreviewHTTPTests(unittest.TestCase):
         self.assertEqual({item['id'] for item in items}, {self.first, self.second})
         self.assertTrue(all(set(item) == {'id', 'title', 'platform_location'} for item in items))
         self.assert_locked_response(listing)
+        for word in (PROJECT_NAME, PURCHASER):
+            self.assertEqual(client.get(PREFIX + '/api/notices', params={'q': word}).json(),
+                             {'items': [], 'has_more': False})
         self.assertEqual(client.get(f'{PREFIX}/notice/{self.private}').status_code, 404)
         for base in ('', PREFIX):
             for path in ('/api/projects', f'/api/projects/{self.first}', '/api/sources', '/api/sources/details',
@@ -125,7 +132,15 @@ class CustomerPreviewHTTPTests(unittest.TestCase):
         operator = CustomerAccess(self.access)
         operator.confirm(first)
         operator.confirm(first)
-        self.assertIn(self.notice + '/original', buyer.get(self.notice).text)
+        confirmed = buyer.get(self.notice)
+        self.assertIn(self.notice + '/original', confirmed.text)
+        self.assertIn(FIRST_TITLE, confirmed.text)
+        self.assertIn(FIRST_TITLE, buyer.get(PREFIX + '/').text)
+        for client, expected in ((buyer, [self.first]), (other, [])):
+            matches = client.get(PREFIX + '/api/notices', params={'q': PROJECT_NAME}).json()['items']
+            self.assertEqual([item['id'] for item in matches], expected)
+        self.assert_locked_response(other.get(self.notice))
+        self.assert_locked_response(buyer.get(f'{PREFIX}/notice/{self.second}'))
         original = buyer.get(self.notice + '/original')
         self.assertEqual(original.status_code, 303)
         self.assertEqual(original.headers['location'], FIRST_URL)

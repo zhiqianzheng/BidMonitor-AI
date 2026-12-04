@@ -102,6 +102,36 @@ class AlertPipelineTests(unittest.TestCase):
         self.assertEqual(self.service.events()[0]['status'], 'filtered')
         self.assertEqual(self.writer.project(project)['content'], '')
 
+    def test_named_buyer_rules_match_internal_evidence_and_send_only_the_locked_title(self):
+        buyer = '贵州锦麟化工有限责任公司'
+        title = buyer + '摩天冲磷矿阻燃胶带询比采购(三次)'
+        rules = dict(include_words=[buyer], exclude_words=[], ai_prompt='关注该单位采购')
+        self.save(**rules)
+        self.save('短信订阅', include_words=[buyer], channels={'sms': '+8613800002000'})
+        project = self.writer.upsert_project(dict(
+            title=title, source='采购交易网站', purchaser=buyer, category='货物',
+            url='https://origin.example.org/notice/1', content='采购物资，交货时间待定',
+            published_at='2026-12-01'))[0]
+
+        preview = self.service.preview(rules)
+        self.assertEqual(preview['items'][0]['title'], title)
+        self.assertEqual(preview['items'][0]['matched_words'], [buyer])
+        self.assertTrue(self.service.review_sample(project, rules)['matched'])
+        self.assertTrue(self.service._scan())
+        # A retry may contain the unmodified title written by an earlier release.
+        with sqlite3.connect(self.path) as db:
+            db.execute('UPDATE alert_events SET title=?', (title,))
+        self.drain()
+
+        self.assertEqual([r['title'] for r in self.provider.observed], [title, title])
+        self.assertCountEqual([r['channel'] for r in self.provider.sent], ['sms', 'email'])
+        for delivery in self.provider.sent:
+            self.assertEqual(delivery['title'], '阻燃胶带询比采购（三次）')
+            self.assertEqual(delivery['project_id'], project)
+            self.assertIn('2026-12-01', delivery['message'])
+            for hidden in (buyer, '摩天冲', '采购交易网站', 'origin.example.org'):
+                self.assertNotIn(hidden, str(delivery))
+
     def test_redaction_labels_are_never_used_as_positive_or_negative_keywords(self):
         self.save(name='仅关注链接', include_words=['链接'])
         self.save(name='设备预警', include_words=['水泵'], exclude_words=['来源'])

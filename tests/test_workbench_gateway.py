@@ -21,6 +21,9 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(client.get('/api/projects',headers={'Host':'evil.example'}).status_code,400)
             self.assertEqual(client.post('/api/projects',headers={'Origin':'https://evil.example'}).status_code,403)
             self.assertEqual(len(captured),1)
+            client.cookies.clear()
+            self.assertEqual(client.get('/login').status_code, 200)
+            self.assertEqual(captured[-1].headers.get('cookie', ''), '')
 
     def test_no_proxy_escape_and_body_limit(self):
         urls=[]
@@ -46,6 +49,47 @@ class GatewayTests(unittest.TestCase):
             client.post('/api/admin/alerts/review', json={})
             client.post('/api/admin/alerts/preview', json={})
         self.assertEqual(timeouts, [100, 30])
+
+    def test_split_gateway_preserves_browser_credentials_and_routes_only_collector_commands(self):
+        seen = []
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(200)
+        main = 'http://127.0.0.1:18770'
+        collector = 'http://localhost:8765'
+        app = create_gateway('https://demo.example', main, transport=httpx.MockTransport(handler),
+                             collection_upstream=collector)
+        commands = [('POST', p) for p in ('/api/collect', '/api/collect/provincial', '/api/collect/stop',
+                                           '/api/sources/import', '/api/sources/site-a/collect')]
+        commands += [('PATCH', '/api/sources/site-a'), ('PUT', '/api/schedule')]
+        web = [('GET', p) for p in ('/api/health', '/api/schedule', '/api/sources', '/api/collection/status',
+                                    '/api/projects', '/login')]
+        web += [('POST', '/api/collect/new'), ('POST', '/api/sources/site-a'), ('PATCH', '/api/sources/site-a/collect'),
+                ('POST', '/api/projects'), ('POST', '/api/auth/login'), ('PUT', '/api/admin/source-requests/BM')]
+        headers = {'Origin':'https://demo.example','Cookie':'bidmonitor_session=browser-token','X-CSRF-Token':'browser-csrf'}
+        with TestClient(app, base_url='https://demo.example') as client:
+            for method, path in commands + web:
+                with self.subTest(method=method, path=path):
+                    expected = collector if (method, path) in commands else main
+                    result = client.request(method, path + '?source=test', headers=headers, content=b'{}')
+                    self.assertEqual(result.status_code, 200)
+                    forwarded = seen[-1]
+                    self.assertEqual(str(forwarded.url), expected + path + '?source=test')
+                    self.assertEqual(forwarded.headers['host'], expected.removeprefix('http://'))
+                    self.assertEqual(forwarded.headers['origin'], expected)
+                    self.assertEqual(forwarded.headers['cookie'], headers['Cookie'])
+                    self.assertEqual(forwarded.headers['x-csrf-token'], 'browser-csrf')
+                    self.assertEqual(forwarded.content, b'{}')
+            self.assertEqual(client.post('/api/collect', headers={'Origin':'https://other.example'}).status_code, 403)
+            self.assertEqual(len(seen), len(commands + web))
+
+    def test_split_upstream_accepts_only_loopback_http_origins(self):
+        for url in ('http://example.org', 'https://127.0.0.1', 'http://localhost/private',
+                    'http://user@localhost', 'http://127.0.0.1#part', 'http://localhost?type=all',
+                    'http://localhost:0', 'http://localhost:65536'):
+            for arg in ('upstream', 'collection_upstream'):
+                with self.subTest(url=url, arg=arg), self.assertRaises(ValueError):
+                    create_gateway('https://demo.example', **{arg:url})
 
     def test_demo_gateway_marks_older_and_newer_pages_once(self):
         from unittest.mock import patch

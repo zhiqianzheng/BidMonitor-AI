@@ -1,6 +1,17 @@
-"""Display the deployment designation at either a standalone app or a public gateway."""
+"""Deployment options shared by the workbench and public gateway."""
 import os
 import re
+
+
+def collection_command(method, path):
+    if method == 'PUT' and path == '/api/schedule':
+        return True
+    if method == 'POST' and path in ('/api/collect', '/api/collect/provincial', '/api/collect/stop', '/api/sources/import'):
+        return True
+    source = re.fullmatch(r'/api/sources/([^/]+)(/collect)?', path)
+    if not source or source[1] in ('.', '..'):
+        return False
+    return method == ('POST' if source[2] else 'PATCH')
 
 
 def deployment_mode():

@@ -104,6 +104,15 @@ class CustomerAccess:
                                  WHERE browser_hash=? AND notice_id=? AND confirmed_at IS NOT NULL''',
                               (browser, key)).fetchone() is not None
 
+    def confirmed_ids(self, browser_token):
+        browser = _browser_hash(browser_token)
+        if not browser:
+            return frozenset()
+        with self._connection() as db:
+            return frozenset(row[0] for row in db.execute(
+                'SELECT notice_id FROM notice_requests WHERE browser_hash=? AND confirmed_at IS NOT NULL',
+                (browser,)))
+
     def confirm(self, reference):
         """For the local operator only. A public request or reference never grants access."""
         with self._connection() as db:

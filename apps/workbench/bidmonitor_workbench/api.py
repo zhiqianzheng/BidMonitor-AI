@@ -30,13 +30,13 @@ from .collectors.detail import fetch_page
 from .collectors.ceec import parse_announcements
 from .collectors.government import SOURCE as GOVERNMENT_SOURCE, parse_announcements as parse_government
 from .storage.taxonomy import INDUSTRIES, CATEGORIES
-from .storage.source_visibility import FULL_ACCESS, SourceAccess, public_text
+from .storage.source_visibility import FULL_ACCESS, SourceAccess, locked_label, public_text
 from .collectors.sectors import SECTORS, INDUSTRY_SOURCE_SECTORS, matches_industry
 from .collectors.collection import CollectionService
 from .collectors.shared_reader import SharedCollectionReader
 from .collectors.feeds import collect_source
 
-from .deployment import deployment_mode, workspace_markup
+from .deployment import collection_command, deployment_mode, workspace_markup
 from .alert_api import alert_router
 from .alerts import AlertService
 from .alerts_providers import AlertProviders
@@ -192,9 +192,12 @@ class NoticeReviewInput(Input):
     status: Literal['approved', 'revoked']
 
 
-def create_app(db_path=None, security=None, *, library_read_only=False):
+def create_app(db_path=None, security=None, *, library_read_only=False, external_collector=False):
     started_at = time.monotonic()
     deployment = deployment_mode()
+    if library_read_only and external_collector:
+        raise ValueError('共享只读库与独立采集进程模式不可同时启用')
+    owns_collector = not (library_read_only or external_collector)
 
     def workspace_page(filename):
         markup = (WEB / filename).read_text(encoding="utf-8")
@@ -202,7 +205,7 @@ def create_app(db_path=None, security=None, *, library_read_only=False):
 
     @asynccontextmanager
     async def collection_lifespan():
-        if library_read_only:
+        if not owns_collector:
             yield
             return
         collector.open()
@@ -251,15 +254,18 @@ def create_app(db_path=None, security=None, *, library_read_only=False):
     app = FastAPI(title="BidMonitor 团队工作台", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=3)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
-    store = WorkbenchStore(db_path or database_path(), read_only=library_read_only)
-    if not library_read_only:
+    store_path = db_path or database_path()
+    if external_collector:
+        store_path = Path(store_path).resolve(strict=True)
+    security_path = Path(os.environ.get('BIDMONITOR_SECURITY_DB', runtime_home() / 'data' / 'security.db'))
+    if not owns_collector and security is not False:
+        account_path = Path(security.path) if security is not None else security_path
+        if account_path.exists() and Path(store_path).exists() and account_path.samefile(store_path):
+            raise ValueError('账号库与共享公告库必须是不同文件')
+    store = WorkbenchStore(store_path, read_only=library_read_only)
+    if owns_collector:
         store.import_legacy()
     app.state.store = store
-    security_path = Path(os.environ.get('BIDMONITOR_SECURITY_DB', runtime_home() / 'data' / 'security.db'))
-    if library_read_only and security is not False:
-        account_path = Path(security.path) if security is not None else security_path
-        if account_path.exists() and account_path.samefile(store.db_path):
-            raise ValueError('账号库与共享公告库必须是不同文件')
     auth = None if security is False else (security or SecurityStore(security_path))
     app.state.security = auth
     alerts = None
@@ -283,8 +289,8 @@ def create_app(db_path=None, security=None, *, library_read_only=False):
             meta_cache[key] = (time.monotonic(), value)
             return value
 
-    if library_read_only:
-        collector = SharedCollectionReader(store)
+    if not owns_collector:
+        collector = SharedCollectionReader(store, user_unit=os.environ.get('BIDMONITOR_COLLECTOR_USER_UNIT') if external_collector else None)
     else:
         collector = CollectionService(store, runner=lambda source, stop, pages: collect_source(source, stop, pages, html_fetch=fetch_page))
     app.state.collector = collector
@@ -324,6 +330,8 @@ def create_app(db_path=None, security=None, *, library_read_only=False):
                     timestamps.append(tick)
         if auth and path == '/' and not user:
             return RedirectResponse('/login',status_code=303)
+        if external_collector and collection_command(method, path):
+            return JSONResponse({'detail': '采集由独立进程运行，请通过已连接采集进程的网关操作'}, status_code=503)
         if library_read_only and method not in ('GET', 'HEAD', 'OPTIONS') and path.startswith('/api/'):
             separate_store_operation = path.startswith(('/api/auth/', '/api/admin/users', '/api/admin/source-requests/', '/api/admin/alerts/'))
             if not separate_store_operation:
@@ -509,7 +517,7 @@ def create_app(db_path=None, security=None, *, library_read_only=False):
         except Exception:
             return JSONResponse({'app':'bidmonitor-workbench','ready':False},status_code=503)
         return {"app": "bidmonitor-workbench", "version": VERSION, "deployment": deployment,
-                "ready": True, "library_read_only": library_read_only}
+                "ready": True, "library_read_only": library_read_only, **({'external_collector': True} if external_collector else {})}
 
     def notice_access(request):
         user = request.state.user
@@ -529,7 +537,7 @@ def create_app(db_path=None, security=None, *, library_read_only=False):
                 job['message'] = '正在采集' if job['running'] else '等待采集'
         return {"collection": job, "schedule": schedule(request), "source_access": access,
                 "source_access_revision": request.state.user.get('source_access_revision', '0'),
-                "uptime_seconds": None if library_read_only else int(time.monotonic() - started_at)}
+                "uptime_seconds": int(time.monotonic() - started_at) if owns_collector else collector.uptime_seconds()}
 
     @app.get("/api/meta")
     def meta(request: Request, compact: bool = False, include_sources: bool = False):
@@ -544,8 +552,10 @@ def create_app(db_path=None, security=None, *, library_read_only=False):
         if not access:
             private_names = set(summary['sources'])
             summary = summary | {'sources': [], 'runs': []}
-            for field in ('regions', 'industries', 'members'):
-                summary[field] = [value for value in summary[field] if value not in private_names and public_text(value) == value]
+            for field, label in (('regions', 'region'), ('industries', 'industry')):
+                summary[field] = [value for value in summary[field] if locked_label(label, value)]
+            summary['members'] = [value for value in summary['members']
+                                  if value not in private_names and public_text(value) == value]
         return summary | collection_status(request) | {"library_read_only": library_read_only, "source_config": SOURCE if access else {},
                                "source_configs": sources, "source_sectors": SECTORS, "source_industry_sectors": INDUSTRY_SOURCE_SECTORS, "scope": "all_industries",
                                "timezone": str(datetime.now().astimezone().tzinfo)}
@@ -609,7 +619,7 @@ def create_app(db_path=None, security=None, *, library_read_only=False):
 
     @app.post("/api/projects", status_code=201)
     def add_project(request: Request, body: ProjectInput):
-        key, created = store.upsert_project(body.model_dump())
+        key, created = store.upsert_project(body.model_dump(), source_access=notice_access(request))
         return {"project": get_project(request, key), "created": created}
 
     @app.get("/api/projects/{key}")
@@ -620,8 +630,8 @@ def create_app(db_path=None, security=None, *, library_read_only=False):
     def edit_project(request: Request, key: str, body: ProjectEditInput):
         changes = body.model_dump(exclude_unset=True, exclude={"expected_revision"})
         access = notice_access(request)
-        if not access.allows(key) and ('url' in changes or 'source' in changes):
-            raise HTTPException(403, '解锁后可管理原文来源')
+        if not access.allows(key) and changes.keys() & {'url', 'source', 'title', 'purchaser', 'agency', 'project_no', 'content'}:
+            raise HTTPException(403, '解锁后可编辑完整标题、单位及原文信息')
         return {"project": store.edit_project(key, changes, body.expected_revision, source_access=access), "created": False}
 
     @app.post("/api/projects/{key}/detail")

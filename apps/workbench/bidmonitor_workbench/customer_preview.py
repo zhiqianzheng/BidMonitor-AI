@@ -58,13 +58,14 @@ def create_preview(db_path, *, public_origin='', prefix='', access_path=None):
     async def storage_unavailable(request, error):
         return JSONResponse({'detail': '公告库暂时不可用，请稍后重试'}, status_code=503)
 
-    def page_data(q, page):
+    def page_data(request, q, page):
         if len(q.split()) > 12:
             raise HTTPException(422, '最多输入 12 个关键词')
-        return catalog.list_notices(q=q, offset=(page-1)*PAGE_SIZE, limit=PAGE_SIZE)
+        authorized_ids = access.confirmed_ids(token_in(request)) if access else frozenset()
+        return catalog.list_notices(q=q, offset=(page-1)*PAGE_SIZE, limit=PAGE_SIZE, authorized_ids=authorized_ids)
 
-    def page(q: str = Query('', max_length=100), page: int = Query(1, ge=1, le=1000)):
-        data = page_data(q, page)
+    def page(request: Request, q: str = Query('', max_length=100), page: int = Query(1, ge=1, le=1000)):
+        data = page_data(request, q, page)
         rows = []
         for notice in data['items']:
             action = (f'<a href="{prefix}/notice/{escape(notice["id"], quote=True)}">查看原文权限</a>'
@@ -82,14 +83,14 @@ def create_preview(db_path, *, public_origin='', prefix='', access_path=None):
         return HTMLResponse(template.substitute(base=prefix, query=escape(q, quote=True),
                             rows=''.join(rows), navigation=''.join(navigation)))
 
-    def notices(q: str = Query('', max_length=100), page: int = Query(1, ge=1, le=1000)):
-        return page_data(q, page)
+    def notices(request: Request, q: str = Query('', max_length=100), page: int = Query(1, ge=1, le=1000)):
+        return page_data(request, q, page)
 
     def css():
         return Response(style, media_type='text/css')
 
-    def get_visible(key):
-        item = catalog.get_notice(key) if NOTICE_KEY.fullmatch(key) else None
+    def get_visible(key, *, authorized=False):
+        item = catalog.get_notice(key, authorized=authorized) if NOTICE_KEY.fullmatch(key) else None
         if not item:
             raise HTTPException(404, '公告不存在')
         return item
@@ -113,9 +114,10 @@ def create_preview(db_path, *, public_origin='', prefix='', access_path=None):
                             + section + '</main></body></html>')
 
     def detail(request: Request, key: str):
-        item = get_visible(key)
         token = token_in(request)
-        if token and access.authorized(token, key):
+        authorized = bool(token and access.authorized(token, key))
+        item = get_visible(key, authorized=authorized)
+        if authorized:
             section = f'<a href="{prefix}/notice/{key}/original" rel="noreferrer">打开公告原文 ↗</a>'
         else:
             section = (f'<p>付款经工作人员核实后，可在此浏览器查看本条公告原文。</p>'

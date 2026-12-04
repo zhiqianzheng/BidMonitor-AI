@@ -95,12 +95,22 @@ class SecurityTests(unittest.TestCase):
     def test_business_edits_preserve_omitted_fields_and_reject_stale_form(self):
         headers = self.login('member')
         original = dict(title='设备维修服务采购公告', content='原公告正文', budget='50 万元',
-                        deadline='2027-02-10', purchaser='采购单位', project_no='P-001',
+                        deadline='2027-02-10', purchaser='采购单位', project_no='P-001', url='https://example.org/service',
                         published_at='2027-01-02T15:22:48+08:00')
         created = self.client.post('/api/projects', json=original, headers=headers)
         self.assertEqual(created.status_code, 201)
         project = created.json()['project']
         path = '/api/projects/' + project['id']
+        self.assertNotIn('purchaser', project)
+        for field in ('title', 'purchaser', 'agency', 'project_no', 'source', 'content'):
+            denied = self.client.patch(path, json={field:'未经解锁的更改'}, headers=headers)
+            self.assertEqual(denied.status_code, 403, field)
+        duplicate = self.client.post('/api/projects', json={'url':original['url'], 'title':'另一单位采购公告'}, headers=headers)
+        self.assertFalse(duplicate.json()['created'])
+        self.assertEqual(self.app.state.store.project(project['id'])['title'], original['title'])
+        users = {user['username']: user['id'] for user in self.security.users()}
+        receipt = self.security.request_notice_access(users['member'], project['id'], original['title'])
+        self.security.review_notice_request(users['admin'], receipt['id'], 'approved')
         update = {'title': '设备维护服务采购公告', 'expected_revision': project['edit_revision']}
         saved = self.client.patch(path, json=update, headers=headers)
         self.assertEqual(saved.status_code, 200)

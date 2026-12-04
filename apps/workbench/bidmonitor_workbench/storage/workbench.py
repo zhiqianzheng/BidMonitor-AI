@@ -11,7 +11,8 @@ from urllib.parse import urldefrag, urlsplit
 from .taxonomy import NOTICE_TYPES, INDUSTRIES, CATEGORIES, classify_notice, suggest_category, suggest_industry
 from .taxonomy import is_result_notice, DISCOVERY_TYPES
 from .availability import availability_state, availability_fields
-from .source_visibility import FULL_ACCESS, public_text, visible_record
+from .notice_title import locked_search_anchor
+from .source_visibility import FULL_ACCESS, SourceAccess, locked_date, locked_label, locked_record_title, visible_record
 from ..source_policy import excluded_aggregator_url
 
 
@@ -48,11 +49,123 @@ class ConflictError(Exception):
 # announcements collected through a channel with a different display name.
 _SOURCE_LABELS = """(SELECT group_concat(ws.search_name, char(31)) FROM project_sources ps
     JOIN workbench_sources ws ON ws.id=ps.source_id WHERE ps.project_id=p.id)"""
-_PUBLIC_TITLE = f"public_title(p.title,p.source,{_SOURCE_LABELS})"
+_TITLE_COLUMNS = f"p.title,p.purchaser,p.agency,p.project_no,p.category,p.notice_type,p.source,{_SOURCE_LABELS},p.url"
+_PUBLIC_TITLE = f"public_title({_TITLE_COLUMNS})"
 
 
-def _public_title(title, source, aliases):
-    return public_text(title, sorted([source, *(aliases or '').split('\x1f')], key=len, reverse=True))
+def _title_row(title, purchaser, agency, project_no, category, notice_type, source, aliases, url):
+    return dict(title=title, purchaser=purchaser, agency=agency, project_no=project_no, category=category,
+                notice_type=notice_type, source=source, _source_labels=aliases, url=url)
+
+
+def _title_candidates(terms):
+    clauses, args = [], []
+    for term in dict.fromkeys(terms):
+        if len(term) >= 3:
+            clauses.append('p.rowid IN (SELECT rowid FROM projects_fts WHERE projects_fts MATCH ?)')
+            args.append('"' + term.replace('"', '""') + '"')
+        else:
+            clauses.append("p.title LIKE ? ESCAPE '\\'")
+            args.append('%' + term.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%')
+    return clauses, args
+
+
+def _keyword_filter(terms, access, indexed):
+    if access.all_sources:
+        return _title_candidates(terms)
+    # A synthetic title can contain words absent or noncontiguous in the
+    # original. Use only necessary raw fragments, then match the displayed text.
+    branches, args = [], []
+    anchors = [locked_search_anchor(term) for term in terms]
+    has_approvals = 'approved' in access.states.values()
+    if None not in anchors:
+        raw, values = _title_candidates(filter(None, anchors))
+        raw.append(f'title_matches({_PUBLIC_TITLE})')
+        if indexed:
+            # A small sequential scan of compact public titles also handles one-
+            # and two-character Chinese queries. Only dirty rows need projection.
+            cached = ' AND '.join('instr(title,?)>0' for _ in terms)
+            dirty = ('SELECT p.rowid FROM locked_notice_titles d INDEXED BY locked_titles_pending '
+                     'CROSS JOIN projects p ON p.rowid=d.project_rowid WHERE d.title IS NULL AND ' + ' AND '.join(raw))
+            clauses = [f'p.rowid IN (SELECT project_rowid FROM locked_notice_titles WHERE {cached} UNION ALL {dirty})']
+            args.extend([*terms, *values])
+        else:
+            clauses = raw
+            args.extend(values)
+        if has_approvals:
+            clauses.append('NOT source_allowed(p.id)')
+        branches.append('(' + ' AND '.join(clauses) + ')')
+    if has_approvals:
+        raw, values = _title_candidates(terms)
+        branches.append('(' + ' AND '.join([*raw, 'source_allowed(p.id)']) + ')')
+        args.extend(values)
+    return ['(' + ' OR '.join(branches) + ')' if branches else '0'], args
+
+
+def _install_title_index(db):
+    """Legacy writers can invalidate a preview using plain SQL without Python functions."""
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS locked_notice_titles(project_rowid INTEGER PRIMARY KEY, title TEXT);
+        CREATE INDEX IF NOT EXISTS locked_titles_pending ON locked_notice_titles(project_rowid) WHERE title IS NULL;
+        CREATE TRIGGER IF NOT EXISTS locked_titles_insert AFTER INSERT ON projects WHEN NEW.search_visible=1 BEGIN
+            INSERT OR REPLACE INTO locked_notice_titles(project_rowid) VALUES (NEW.rowid);
+        END;
+        CREATE TRIGGER IF NOT EXISTS locked_titles_delete AFTER DELETE ON projects BEGIN
+            DELETE FROM locked_notice_titles WHERE project_rowid=OLD.rowid;
+        END;
+        CREATE TRIGGER IF NOT EXISTS locked_titles_visibility AFTER UPDATE OF search_visible ON projects
+        WHEN OLD.search_visible<>NEW.search_visible BEGIN
+            DELETE FROM locked_notice_titles WHERE project_rowid=NEW.rowid;
+            INSERT INTO locked_notice_titles(project_rowid) SELECT NEW.rowid WHERE NEW.search_visible=1;
+        END;
+        CREATE TRIGGER IF NOT EXISTS locked_titles_update
+        AFTER UPDATE OF title,purchaser,agency,project_no,category,notice_type,source,url ON projects BEGIN
+            UPDATE locked_notice_titles SET title=NULL WHERE project_rowid=NEW.rowid AND title IS NOT NULL;
+        END;
+        CREATE TRIGGER IF NOT EXISTS locked_titles_source_add AFTER INSERT ON project_sources BEGIN
+            UPDATE locked_notice_titles SET title=NULL
+            WHERE project_rowid=(SELECT rowid FROM projects WHERE id=NEW.project_id) AND title IS NOT NULL;
+        END;
+        CREATE TRIGGER IF NOT EXISTS locked_titles_source_remove AFTER DELETE ON project_sources BEGIN
+            UPDATE locked_notice_titles SET title=NULL
+            WHERE project_rowid=(SELECT rowid FROM projects WHERE id=OLD.project_id) AND title IS NOT NULL;
+        END;
+        CREATE TRIGGER IF NOT EXISTS locked_titles_source_move AFTER UPDATE OF source_id,project_id ON project_sources BEGIN
+            UPDATE locked_notice_titles SET title=NULL WHERE title IS NOT NULL AND project_rowid IN
+            (SELECT rowid FROM projects WHERE id IN (OLD.project_id, NEW.project_id));
+        END;
+        CREATE TRIGGER IF NOT EXISTS locked_titles_source_rename AFTER UPDATE OF search_name ON workbench_sources
+        WHEN OLD.search_name<>NEW.search_name BEGIN
+            UPDATE locked_notice_titles SET title=NULL WHERE title IS NOT NULL AND project_rowid IN
+            (SELECT p.rowid FROM project_sources ps JOIN projects p ON p.id=ps.project_id WHERE ps.source_id=NEW.id);
+        END;
+    """)
+    # Bump the policy version when the published title vocabulary or masking changes.
+    if not db.execute("SELECT 1 FROM schema_migrations WHERE version='locked-notice-titles-v1'").fetchone():
+        db.execute('INSERT OR REPLACE INTO locked_notice_titles(project_rowid) SELECT rowid FROM projects WHERE search_visible=1')
+        db.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES ('locked-notice-titles-v1')")
+
+
+def _fill_title_index(db, *, one_batch=False):
+    """Each batch sees and publishes one consistent snapshot under a short write lock."""
+    last = 0
+    end = db.execute('SELECT max(project_rowid) FROM locked_notice_titles WHERE title IS NULL').fetchone()[0]
+    while end and last < end:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            rows = db.execute(f'''SELECT d.project_rowid,{_PUBLIC_TITLE} AS title
+                FROM locked_notice_titles d INDEXED BY locked_titles_pending CROSS JOIN projects p ON p.rowid=d.project_rowid
+                WHERE d.title IS NULL AND d.project_rowid>? AND d.project_rowid<=? ORDER BY d.project_rowid LIMIT 256''',
+                (last, end)).fetchall()
+            db.executemany('UPDATE locked_notice_titles SET title=? WHERE project_rowid=?',
+                           ((row['title'], row['project_rowid']) for row in rows))
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        if one_batch or not rows:
+            break
+        last = rows[-1]['project_rowid']
 
 
 class WorkbenchStore:
@@ -136,12 +249,15 @@ class WorkbenchStore:
             migrate_search(db)
             migrate_fulltext(db)
             migrate_source_counts(db)
+            _install_title_index(db)
+            db.commit()
+            _fill_title_index(db)
 
     @contextmanager
     def connection(self):
         db = sqlite3.connect(self._uri if self.read_only else self.db_path, uri=self.read_only, timeout=30)
         db.row_factory = sqlite3.Row
-        db.create_function("public_title", 3, _public_title, deterministic=True)
+        db.create_function("public_title", 9, lambda *values: locked_record_title(_title_row(*values)), deterministic=True)
         db.create_function("is_result_notice", 2, is_result_notice, deterministic=True)
         db.create_function("excluded_aggregator_url", 1, excluded_aggregator_url, deterministic=True)
         db.execute("PRAGMA foreign_keys=ON")
@@ -152,7 +268,7 @@ class WorkbenchStore:
         finally:
             db.close()
 
-    def upsert_project(self, data, preserve_source=False, *, source_id=None, round_id=None):
+    def upsert_project(self, data, preserve_source=False, *, source_id=None, round_id=None, source_access=FULL_ACCESS):
         url = data.get("url", "").strip()
         # Hash routers encode the actual announcement identity in the fragment.
         if not urlsplit(url).fragment.startswith(('/', '!/')):
@@ -168,6 +284,8 @@ class WorkbenchStore:
             db.execute("BEGIN IMMEDIATE")
             old = db.execute("SELECT * FROM projects WHERE id=?", (key,)).fetchone()
             if old:
+                if not source_access.allows(key):
+                    return key, False
                 # A list refresh must not erase a previously fetched detail page.
                 if values['title'].endswith(('..', '…')) and old['title'].startswith(values['title'].rstrip('.…')):
                     values['title'] = old['title']
@@ -213,33 +331,24 @@ class WorkbenchStore:
             raise ValueError("未知截止状态筛选")
         checked_at = datetime.now(timezone.utc)
         clauses, args = ["p.search_visible=1"], []
-        # Each keyword adds an AND clause before counting and pagination.
-        for term in [*q.strip().split()[:12], *refine.strip().split()]:
-            escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            pattern = '%' + escaped + '%'
-            if len(term) >= 3:
-                candidate = 'p.rowid IN (SELECT rowid FROM projects_fts WHERE projects_fts MATCH ?)'
-                args.append('"' + term.replace('"','""') + '"')
-            else:
-                candidate = "p.title LIKE ? ESCAPE '\\'"
-                args.append(pattern)
-            clauses.append(candidate)
-            if not source_access.all_sources:
-                # FTS5 folds non-ASCII case; SQLite LIKE only folds ASCII. Use
-                # the same public keyword after removing source names and URLs.
-                clauses.append(f"(source_allowed(p.id) OR instr(casefold({_PUBLIC_TITLE}), ?) > 0)")
-                args.append(term.casefold())
+        terms = [*q.strip().split()[:12], *refine.strip().split()]
         types = [notice_type] if isinstance(notice_type, str) else (notice_type or [])
         types = list(dict.fromkeys(t for t in types if t))
         if types:
             clauses.append("p.notice_type IN (" + ",".join("?" for _ in types) + ")")
             args.extend(types)
+            if not source_access.all_sources and any(not locked_label('notice_type', t) for t in types):
+                clauses.append("(source_allowed(p.id) OR locked_label('notice_type',p.notice_type)<>'')")
         for col, value in (("region", region),
                            ("industry", industry if source_ids is None else ""), ("category", category)):
             if value:
                 clauses.append("p." + col + "=?")
                 args.append(value)
+                if not source_access.all_sources and not locked_label(col, value):
+                    clauses.append("source_allowed(p.id)")
         if source:
+            if not source_access.all_sources:
+                clauses.append("source_allowed(p.id)")
             clauses.append('''(p.source=? OR EXISTS (
                 SELECT 1 FROM project_sources ps JOIN workbench_sources ws ON ws.id=ps.source_id
                 WHERE ps.project_id=p.id AND ws.search_name=?))''')
@@ -250,6 +359,8 @@ class WorkbenchStore:
         if date_to:
             clauses.append("p.published_at<>'' AND substr(p.published_at,1,10)<=?")
             args.append(date_to)
+        if (date_from or date_to) and not source_access.all_sources:
+            clauses.append("(source_allowed(p.id) OR locked_date(p.published_at)<>'')")
         if tracked:
             clauses.append("l.id IS NOT NULL")
         states = {"active": ("open", "unknown"), "open": ("open",),
@@ -258,25 +369,40 @@ class WorkbenchStore:
             clauses.append("announcement_state(p.deadline,p.notice_type,p.title) IN (" + ",".join("?" for _ in states) + ")")
             args.extend(states)
         if source_ids is not None:
-            manual = " OR (p.source IN ('手动录入','') AND p.industry=?)" if industry else ""
+            manual = ""
+            if industry:
+                manual = " OR (p.source IN ('手动录入','') AND p.industry=?"
+                if not source_access.all_sources and not locked_label('industry', industry):
+                    manual += " AND source_allowed(p.id)"
+                manual += ")"
+                args.append(industry)
             clauses.append("(p.id IN (SELECT ps.project_id FROM project_sources ps "
                            "JOIN scoped_source_ids si ON si.id=ps.source_id) "
                            "OR (NOT EXISTS (SELECT 1 FROM project_sources known WHERE known.project_id=p.id) AND "
                            "((p.source IN (SELECT name FROM scoped_source_names) AND p.source NOT IN ('手动录入',''))"
                            + manual + ")))")
-            if industry:
-                args.append(industry)
 
-        where = " WHERE " + " AND ".join(clauses) if clauses else ""
         base = " FROM projects p LEFT JOIN leads l ON l.project_id=p.id"
         with self.connection() as db:
             if not source_access.all_sources:
                 db.create_function("source_allowed", 1, source_access.allows, deterministic=True)
-                db.create_function("casefold", 1, str.casefold, deterministic=True)
+                db.create_function("locked_label", 2, locked_label, deterministic=True)
+                db.create_function("locked_date", 1, locked_date, deterministic=True)
+                words = tuple(term.casefold() for term in terms)
+                db.create_function("title_matches", 1, lambda title: all(word in title for word in words), deterministic=True)
             db.create_function("announcement_state", 3,
                                lambda deadline, kind, title: availability_state(deadline, kind, title, checked_at),
                                deterministic=True)
+            if terms and not self.read_only and not source_access.all_sources:
+                _fill_title_index(db, one_batch=True)
             db.execute("BEGIN")
+            if terms:
+                indexed = not source_access.all_sources and db.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version='locked-notice-titles-v1'").fetchone() is not None
+                matches, values = _keyword_filter(terms, source_access, indexed)
+                clauses.extend(matches)
+                args.extend(values)
+            where = " WHERE " + " AND ".join(clauses)
             if source_ids is not None:
                 # Temporary tables avoid SQLite parameter limits with thousands
                 # of sources and constrain counting/export before pagination.
@@ -285,7 +411,7 @@ class WorkbenchStore:
                 db.executemany("INSERT OR IGNORE INTO scoped_source_ids VALUES (?)", ((key,) for key in source_ids))
                 db.executemany("INSERT OR IGNORE INTO scoped_source_names VALUES (?)", ((name,) for name in source_names))
             total = db.execute("SELECT COUNT(*)" + base + where, args).fetchone()[0]
-            labels = "" if source_access.all_sources else f",{_SOURCE_LABELS} AS _source_labels"
+            labels = "" if source_access.all_sources else f",p.agency,p.project_no,{_SOURCE_LABELS} AS _source_labels"
             rows = db.execute(f"""
                 SELECT p.id,p.title,p.url,p.source,p.region,p.industry,p.category,p.notice_type,p.published_at,p.deadline,
                        p.budget,p.purchaser,p.detail_status,p.created_at,substr(p.content,1,160) AS excerpt,
@@ -313,13 +439,16 @@ class WorkbenchStore:
             result["lead"] = dict(lead) if lead else None
             result["notes"] = [dict(r) for r in db.execute(
                 "SELECT * FROM lead_notes WHERE lead_id=? ORDER BY id DESC", (lead["id"],))] if lead else []
-            related_title = 'p.title'
-            if not source_access.all_sources:
-                db.create_function("source_allowed", 1, source_access.allows, deterministic=True)
-                related_title = f'CASE WHEN source_allowed(p.id) THEN p.title ELSE {_PUBLIC_TITLE} END'
-            related = [dict(r) for r in db.execute(
-                f"SELECT p.id,{related_title} AS title,p.notice_type,p.published_at FROM projects p WHERE p.project_no=? AND p.id<>? "
-                "ORDER BY p.published_at DESC LIMIT 20", (row["project_no"], key))] if row["project_no"] else []
+            related = []
+            if row['project_no']:
+                fields = ('id', 'title', 'notice_type', 'published_at')
+                columns = ','.join('p.' + field for field in fields)
+                if not source_access.all_sources:
+                    columns += f',p.purchaser,p.agency,p.project_no,p.category,p.source,p.url,{_SOURCE_LABELS} AS _source_labels'
+                for item in db.execute(f"SELECT {columns} FROM projects p WHERE p.project_no=? AND p.id<>? "
+                                       "ORDER BY p.published_at DESC LIMIT 20", (row['project_no'], key)):
+                    preview = visible_record(dict(item), source_access)
+                    related.append({field: preview[field] for field in fields})
             return visible_record(result, source_access) | {"related": related}
 
     def set_detail(self, key, data=None, error=""):
@@ -409,15 +538,21 @@ class WorkbenchStore:
     def leads(self, owner="", stage="", q="", due=False, *, source_access=FULL_ACCESS):
         clauses, args = [], []
         if owner:
-            clauses.append("l.owner=?")
+            displayed = 'l.owner'
+            if not source_access.all_sources and owner != '__unassigned':
+                displayed = f'CASE WHEN source_allowed(p.id) THEN l.owner ELSE locked_owner(l.owner,{_TITLE_COLUMNS}) END'
+            clauses.append(displayed + "=?")
             args.append("" if owner == "__unassigned" else owner)
         if stage:
             clauses.append("l.stage=?")
             args.append(stage)
         if q:
-            title = 'p.title' if source_access.all_sources else f'CASE WHEN source_allowed(p.id) THEN p.title ELSE {_PUBLIC_TITLE} END'
-            clauses.append(title + " LIKE ?")
-            args.append("%" + q + "%")
+            if source_access.all_sources:
+                clauses.append('p.title LIKE ?')
+                args.append('%' + q + '%')
+            else:
+                clauses.append(f"CASE WHEN source_allowed(p.id) THEN p.title LIKE ? ELSE instr({_PUBLIC_TITLE}, ?) > 0 END")
+                args.extend(('%' + q + '%', q.casefold()))
         if due:
             clauses.append("l.next_followup<>'' AND l.next_followup<=? AND l.stage NOT IN ('成交','失标','放弃')")
             args.append(datetime.now().strftime("%Y-%m-%dT%H:%M"))
@@ -425,7 +560,13 @@ class WorkbenchStore:
         with self.connection() as db:
             if not source_access.all_sources:
                 db.create_function("source_allowed", 1, source_access.allows, deterministic=True)
-            labels = "" if source_access.all_sources else f",{_SOURCE_LABELS} AS _source_labels"
+                if owner and owner != '__unassigned':
+                    locked = SourceAccess()
+                    def locked_owner(name, *columns):
+                        row = _title_row(*columns) | {'id': '', 'owner': name}
+                        return visible_record(row, locked)['owner']
+                    db.create_function("locked_owner", 10, locked_owner, deterministic=True)
+            labels = "" if source_access.all_sources else f",p.agency,p.project_no,p.category,p.notice_type,{_SOURCE_LABELS} AS _source_labels"
             return [visible_record(dict(r), source_access) for r in db.execute(f"""
                 SELECT l.*,p.title,p.url,p.source,p.region,p.budget,p.deadline,p.purchaser{labels}
                 FROM leads l JOIN projects p ON p.id=l.project_id

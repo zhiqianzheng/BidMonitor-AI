@@ -4,6 +4,7 @@ TLS terminates at the configured HTTPS ingress (for example Caddy or Funnel).
 This gateway does not expose files or shell commands.
 """
 import os
+import re
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit, quote
 import httpx
@@ -13,20 +14,30 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
-from .deployment import deployment_mode, workspace_markup
+from .deployment import collection_command, deployment_mode, workspace_markup
 
 HOP={'host','connection','keep-alive','transfer-encoding','content-length','accept-encoding',
      'forwarded','x-forwarded-host','x-forwarded-proto','x-forwarded-for','server','date','content-encoding'}
 
 
-def create_gateway(public_origin,upstream='http://127.0.0.1:8765',transport=None):
+def _loopback_origin(value):
+    if not re.fullmatch(r'http://(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?', value, flags=re.I | re.ASCII):
+        raise ValueError('上游必须是本机 HTTP 服务')
+    parsed = urlsplit(value)
+    port = parsed.port
+    if port == 0:
+        raise ValueError('本机上游端口无效')
+    return 'http://' + parsed.hostname + (f':{port}' if port not in (None, 80) else '')
+
+
+def create_gateway(public_origin,upstream='http://127.0.0.1:8765',transport=None, *, collection_upstream=None):
     deployment = deployment_mode()
     public=urlsplit(public_origin)
-    target=urlsplit(upstream)
     if public.scheme!='https' or not public.netloc or public.path or public.query or public.fragment or public.username:
         raise ValueError('PUBLIC_ORIGIN 必须是无路径的 HTTPS 源地址')
-    if target.scheme!='http' or target.hostname not in ('127.0.0.1','localhost') or target.path or target.query or target.username:
-        raise ValueError('上游必须是本机 HTTP 服务')
+    upstream = _loopback_origin(upstream)
+    if collection_upstream is not None:
+        collection_upstream = _loopback_origin(collection_upstream)
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(timeout=httpx.Timeout(30,connect=3),trust_env=False,transport=transport,
@@ -37,13 +48,16 @@ def create_gateway(public_origin,upstream='http://127.0.0.1:8765',transport=None
         if request.headers.get('host')!=public.netloc:
             return Response('Invalid host',status_code=400)
         headers={k:v for k,v in request.headers.items() if k.lower() not in HOP}
-        origin=headers.get('origin')
-        if origin==public_origin:headers['origin']=upstream
-        elif origin:return Response('Cross-origin request rejected',status_code=403)
+        # Override the pooled client's cookie jar even when the browser has no session.
+        headers.setdefault('cookie', '')
         path=request.scope['path']
         if path.startswith('//'):
             return Response('Invalid path',status_code=400)
-        url=upstream+quote(path,safe='/@:+')
+        target = collection_upstream if collection_upstream and collection_command(request.method, path) else upstream
+        origin=headers.get('origin')
+        if origin==public_origin:headers['origin']=target
+        elif origin:return Response('Cross-origin request rejected',status_code=403)
+        url=target+quote(path,safe='/@:+')
         if request.scope['query_string']:url+='?'+request.scope['query_string'].decode('ascii')
         chunks=[];size=0
         async for chunk in request.stream():
@@ -74,7 +88,8 @@ def create_gateway(public_origin,upstream='http://127.0.0.1:8765',transport=None
 
 
 def main():
-    app=create_gateway(os.environ['BIDMONITOR_PUBLIC_ORIGIN'],os.environ.get('BIDMONITOR_UPSTREAM','http://127.0.0.1:8765'))
+    app=create_gateway(os.environ['BIDMONITOR_PUBLIC_ORIGIN'],os.environ.get('BIDMONITOR_UPSTREAM','http://127.0.0.1:8765'),
+                       collection_upstream=os.environ.get('BIDMONITOR_COLLECTION_UPSTREAM'))
     uvicorn.run(app,host='127.0.0.1',port=int(os.environ.get('BIDMONITOR_GATEWAY_PORT','18768')),proxy_headers=False,access_log=False)
 
 if __name__=='__main__':main()

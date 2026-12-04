@@ -6,6 +6,9 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 from ..original_url import public_original_host
+from .notice_title import summarize_locked_title
+from .public_region import public_region
+from .taxonomy import CATEGORIES, INDUSTRIES, NOTICE_TYPES
 
 
 _WEB_ADDRESS = re.compile(
@@ -14,12 +17,13 @@ _WEB_ADDRESS = re.compile(
     r"""(?::\d+)?(?:[/#?][^\s，。；、（）【】<>"']*)?""", re.I | re.ASCII)
 _MARKUP_START = re.compile(r'<(?:/?[A-Za-z][A-Za-z0-9_.:-]*(?=[\s/>]|$)|[!?])')
 
-# A whitelist keeps new collector fields private until their public representation is defined.
-_VISIBLE = frozenset("""
-    id project_id title region industry category notice_type published_at deadline budget purchaser agency project_no
-    created_at updated_at detail_status edit_revision availability availability_label lead_id stage owner priority
-    next_followup contact_name contact_info version lead notes kind body related content excerpt
-""".split())
+# Only structured notice fields and team-authored CRM data have a locked representation.
+_INTERNAL_FIELDS = {'id', 'project_id', 'lead_id', 'edit_revision', 'version', 'created_at', 'updated_at',
+                    'availability', 'availability_label', 'detail_status', 'stage', 'priority', 'next_followup', 'kind'}
+_CRM_TEXT = {'owner', 'contact_name', 'contact_info', 'body'}
+_LABELS = {'industry': frozenset(INDUSTRIES), 'category': frozenset(CATEGORIES), 'notice_type': frozenset(NOTICE_TYPES)}
+_DATE = re.compile(r'[0-9]{4}[0-9年月日时分秒.:：/+TZ -]{2,35}')
+_BUDGET = re.compile(r'(?:人民币\s*|[¥￥]\s*)?[\d,.]+(?:\s*[-~至]\s*[\d,.]+)?\s*(?:亿|万|千)?\s*元?')
 
 
 class _PlainNotice(HTMLParser):
@@ -95,6 +99,32 @@ class SourceAccess:
 FULL_ACCESS = SourceAccess(all_sources=True)
 
 
+def locked_label(key, value):
+    if key == 'region':
+        # Legacy imports occasionally put an organization or address in this field.
+        return value if value and (value == '全国' or value in public_region(value)) else ''
+    return value if value in _LABELS[key] else ''
+
+
+def locked_date(value):
+    return value if _DATE.fullmatch(value or '') else ''
+
+
+def locked_record_title(row):
+    names = source_labels(row)
+    if row.get('project_no'):
+        names.append(row['project_no'])
+    return summarize_locked_title(row.get('title', ''), purchaser=row.get('purchaser', ''), agency=row.get('agency', ''),
+                                  category=row.get('category', ''), notice_type=row.get('notice_type', ''), names=names)
+
+
+def alert_evidence_record(row):
+    """Internal source-scrubbed evidence for keyword matching and AI review."""
+    names = source_labels(row)
+    return {'id': row['id'], 'published_at': row.get('published_at', ''),
+            'title': public_text(row.get('title', ''), names), 'content': public_text(row.get('content', ''), names)}
+
+
 def visible_record(row, access):
     key = row.get('project_id') or row['id']
     status = access.status(key)
@@ -104,16 +134,51 @@ def visible_record(row, access):
         permission['has_original'] = bool(public_original_host(row['url']))
     if allowed:
         return {k: v for k,v in row.items() if k != '_source_labels'} | permission
-    names = source_labels(row)
+    title = locked_record_title(row)
+    private_pairs = None
 
-    def visible(value):
-        if isinstance(value, str):
-            return public_text(value, names)
-        if isinstance(value, list):
-            return [visible(item) for item in value]
-        if isinstance(value, dict):
-            return {k: (v if k in ('id', 'project_id', 'lead_id', 'edit_revision') else visible(v))
-                    for k, v in value.items() if k in _VISIBLE}
-        return value
+    def crm_text(value):
+        nonlocal private_pairs
+        if not value:
+            return value
+        text = public_text(value, source_labels(row))
+        for key in ('purchaser', 'agency', 'project_no'):
+            if identifier := row.get(key):
+                text = re.sub(re.escape(identifier), '〔项目信息已隐藏〕', text, flags=re.I)
+        # Also cover a private title prefix copied into a team note when the
+        # collector never populated an organization or project number.
+        if private_pairs is None:
+            original, summary = row.get('title', '').casefold(), title.casefold()
+            private_pairs = {original[i:i + 2] for i in range(len(original) - 1) if original[i:i + 2] not in summary}
+        spans = []
+        for i in range(len(text) - 1):
+            if text[i:i + 2].casefold() in private_pairs:
+                if spans and i <= spans[-1][1]:
+                    spans[-1][1] = i + 2
+                else:
+                    spans.append([i, i + 2])
+        parts, end = [], 0
+        for start, stop in spans:
+            parts.extend((text[end:start], '〔项目信息已隐藏〕'))
+            end = stop
+        return ''.join(parts) + text[end:]
 
-    return visible(row) | permission
+    def visible(fields):
+        result = {k: v for k, v in fields.items() if k in _INTERNAL_FIELDS}
+        for k, v in fields.items():
+            if k in _CRM_TEXT:
+                result[k] = crm_text(v)
+            elif k in _LABELS or k == 'region':
+                result[k] = locked_label(k, v)
+            elif k in ('deadline', 'published_at'):
+                result[k] = locked_date(v)
+            elif k == 'budget':
+                result[k] = v if _BUDGET.fullmatch(v or '') else ''
+        return result
+
+    result = visible(row) | {'title': title} | permission
+    if 'lead' in row:
+        result['lead'] = visible(row['lead']) if row['lead'] else None
+    if 'notes' in row:
+        result['notes'] = [visible(note) for note in row['notes']]
+    return result

@@ -14,12 +14,13 @@ from pathlib import Path
 from uuid import UUID
 
 from .alerts_providers import AlertDeliveryUncertain, AlertProviderError, validate_target
-from .storage.source_visibility import SourceAccess, public_text, source_labels, visible_record
+from .storage.source_visibility import SourceAccess, alert_evidence_record, public_text, source_labels, visible_record
 from .storage.workbench import ConflictError, _SOURCE_LABELS
 
 _CHANNELS = ('email', 'wechat', 'sms', 'voice')
 _LOCKED = SourceAccess()
 _NOTICE_SQL = f"""SELECT p.rowid AS sequence, p.id, p.title, p.content, p.source, p.url,
+    p.purchaser, p.agency, p.project_no, p.category, p.notice_type,
     p.published_at, {_SOURCE_LABELS} AS _source_labels FROM projects p"""
 _BATCH = 100
 _MAX_ATTEMPTS = 4
@@ -223,7 +224,7 @@ class AlertService:
         with self.library.connection() as db:
             for row in db.execute(_NOTICE_SQL + ' NOT INDEXED WHERE p.search_visible=1 ORDER BY p.rowid DESC LIMIT 200'):
                 scanned += 1
-                notice = visible_record(dict(row), _LOCKED)
+                notice = alert_evidence_record(dict(row))
                 hits, _ = _keyword_match(_match_text(notice['title'], notice['content']), include, exclude)
                 if hits:
                     matched += 1
@@ -251,7 +252,7 @@ class AlertService:
         if not self.provider.ready('ai'):
             raise AlertProviderError('AI 复核尚未配置或外发已关闭')
         rule = dict(include_words=include, exclude_words=exclude, ai_prompt=prompt.strip())
-        status, reason, stage = self._evaluate(rule, raw, visible_record(raw, _LOCKED), use_ai=True)
+        status, reason, stage = self._evaluate(rule, raw, use_ai=True)
         return dict(matched=status == 'matched', reason=reason, stage=stage)
 
     @staticmethod
@@ -269,7 +270,7 @@ class AlertService:
         with self._state() as db:
             contacts = db.execute("""SELECT * FROM alert_contacts WHERE enabled=1 AND cursor<?
                                      ORDER BY cursor,id LIMIT 32""", (tail,)).fetchall()
-        # Contacts at the same watermark share a bounded read and a single projection per notice.
+        # Contacts at the same watermark share the keyword evidence and recipient title.
         for cursor, group in groupby(contacts, key=lambda r: r['cursor']):
             group = list(group)
             with self.library.connection() as db:
@@ -280,8 +281,10 @@ class AlertService:
                 notices = []
                 for row in db.execute(_NOTICE_SQL + ' NOT INDEXED WHERE p.rowid>? AND p.rowid<=? AND p.search_visible=1',
                                       (cursor, end)):
-                    public = visible_record(dict(row), _LOCKED)
-                    text = _match_text(public['title'], public['content'])
+                    raw = dict(row)
+                    evidence = alert_evidence_record(raw)
+                    text = _match_text(evidence['title'], evidence['content'])
+                    public = visible_record(raw, _LOCKED)
                     notices.append(({'id': public['id'], 'title': public['title']}, text))
             for row in group:
                 contact = _config(row)
@@ -340,7 +343,7 @@ class AlertService:
                 return self._finish(event, 'cancelled', '规则已更改或停用')
             notice = visible_record(raw, _LOCKED)
             use_ai = event['channel'] == 'ai'
-            status, reason, _ = self._evaluate(contact, raw, notice, use_ai=use_ai, event=event)
+            status, reason, _ = self._evaluate(contact, raw, use_ai=use_ai, event=event)
             if status == 'matched' and not use_ai:
                 if not self._current(event):
                     return self._finish(event, 'cancelled', '规则已更改或停用')
@@ -357,7 +360,8 @@ class AlertService:
         status = 'retrying' if event['attempts'] < _MAX_ATTEMPTS else 'failed'
         self._finish(event, status, reason)
 
-    def _evaluate(self, rule, raw, notice, *, use_ai, event=None):
+    def _evaluate(self, rule, raw, *, use_ai, event=None):
+        notice = alert_evidence_record(raw)
         hits, reason = _keyword_match(_match_text(notice['title'], notice['content']),
                                       rule['include_words'], rule['exclude_words'])
         if not hits:

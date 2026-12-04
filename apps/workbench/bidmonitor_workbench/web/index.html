@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/assets/account.css?v=shared-library-1">
   <link rel="stylesheet" href="/assets/alerts.css?v=2">
   <script src="/assets/alerts.js?v=2" defer></script>
-  <script src="/assets/app.js?v=smart-alerts-2" defer></script>
+  <script src="/assets/app.js?v=notice-titles-2.2.2" defer></script>
 </head>
 <body data-role="viewer" data-source-access="locked" data-library-read-only="true">
   <aside class="sidebar">
@@ -98,7 +98,7 @@
     <footer>BidMonitor 工作台<span>公开信息辅助研判 · 投标要求请核对公告原文</span></footer>
   </div>
   <dialog id="detailDialog" class="detail-dialog"><div class="drawer-top"><span>项目详情</span><div><button class="text-button" id="copyProjectLink">复制工作台链接</button><button class="close-button" id="closeDetail" aria-label="关闭项目详情">×</button></div></div><div id="detailBody"></div></dialog>
-  <dialog id="projectDialog" class="form-dialog"><form id="projectForm"><div class="dialog-heading"><div><h2>录入项目</h2><p>保存公开公告或团队已知的商机，未知字段可留空。</p></div><button type="button" class="close-button" id="closeProject" aria-label="关闭录入">×</button></div><div class="form-grid"><label class="full">项目标题<input name="title" required minlength="4" maxlength="500"></label><label class="full">原文链接<input name="url" type="url" placeholder="https://…（可选）" maxlength="2000"></label><label>公告类型<select name="notice_type" id="newNoticeType"></select></label><label>来源<input name="source" value="手动录入" maxlength="100"></label><label>项目方向（可自填校正）<input name="industry" id="newIndustry" list="industryOptions" maxlength="60" value="待分类"><datalist id="industryOptions"></datalist></label><label>采购类别<select name="category" id="newCategory"><option>待分类</option><option>工程</option><option>货物</option><option>服务</option></select></label><label>地区<input name="region" maxlength="100" placeholder="例如：江苏省"></label><label>发布日期<input name="published_at" type="date"></label></div><div class="form-footer"><span class="muted">相同原文链接会更新已有公告。</span><button class="button primary" type="submit">保存项目</button></div></form></dialog>
+  <dialog id="projectDialog" class="form-dialog"><form id="projectForm"><div class="dialog-heading"><div><h2>录入项目</h2><p>保存公开公告或团队已知的商机，未知字段可留空。</p></div><button type="button" class="close-button" id="closeProject" aria-label="关闭录入">×</button></div><div class="form-grid"><label class="full">项目标题<input name="title" required minlength="4" maxlength="500"></label><label class="full">原文链接<input name="url" type="url" placeholder="https://…（可选）" maxlength="2000"></label><label>公告类型<select name="notice_type" id="newNoticeType"></select></label><label>来源<input name="source" value="手动录入" maxlength="100"></label><label>项目方向（可自填校正）<input name="industry" id="newIndustry" list="industryOptions" maxlength="60" value="待分类"><datalist id="industryOptions"></datalist></label><label>采购类别<select name="category" id="newCategory"><option>待分类</option><option>工程</option><option>货物</option><option>服务</option></select></label><label>地区<input name="region" maxlength="100" placeholder="例如：江苏省"></label><label>发布日期<input name="published_at" type="date"></label></div><div class="form-footer"><span class="muted">已解锁的公告可补充原文信息。</span><button class="button primary" type="submit">保存项目</button></div></form></dialog>
   <dialog class="form-dialog alert-dialog admin-only" id="alertDialog" aria-labelledby="alertDialogTitle">
     <form id="alertForm">
       <div class="dialog-heading"><h2 id="alertDialogTitle">添加预警联系人</h2><button type="button" class="close-button" id="alertClose" aria-label="关闭联系人表单">×</button></div>
