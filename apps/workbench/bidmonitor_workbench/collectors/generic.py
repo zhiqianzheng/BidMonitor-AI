@@ -7,6 +7,8 @@ from urllib.parse import urljoin, urlsplit, urldefrag
 from bs4 import BeautifulSoup
 
 from .detail import normalized_date
+from .discovery import COLUMN_LABELS, discover_links, public_navigation_url, verified_column
+from .notice_identity import notice_identity_url
 from ..storage.availability import CHINA_TIME
 from ..storage.taxonomy import classify_notice, is_result_notice
 
@@ -135,7 +137,10 @@ def parse_listing(html, url, source):
         kind = etrading_kind(link)
         amendment = AMENDMENT.search(title) and (PROJECT.search(title) or source.get('incremental_listing'))
         channel_notice = source.get('incremental_listing') and CHANNEL_NOTICE.search(title)
-        if link in seen or not 8 <= len(title) <= 500 or not (NOTICE.search(title) or kind or amendment or channel_notice):
+        if not 8 <= len(title) <= 500 or not (NOTICE.search(title) or kind or amendment or channel_notice):
+            continue
+        identity = notice_identity_url(link)
+        if identity in seen:
             continue
         if NOISE.search(title) or is_result_notice(title, kind) or anchor.find_parent(['nav', 'header', 'footer']):
             continue
@@ -149,7 +154,7 @@ def parse_listing(html, url, source):
             # This template prints the month in the minutes field and can print
             # three digits in the seconds field. Only its calendar date is usable.
             published = published[:10]
-        seen.add(link)
+        seen.add(identity)
         notice_type = kind or ('变更公告' if amendment else classify_notice(title))
         if not kind and channel_notice and channel_notice[0] == '快速交易公告' and notice_type in ('其他', '招标公告'):
             notice_type = '交易公告'
@@ -165,37 +170,51 @@ def collect_generic(source, stop, pages, html_fetch):
         return collect_incremental(source, stop, pages, html_fetch)
     queued = [source.get('list_url') or source['url']]
     visited, seen, rows, warnings = set(), set(), [], []
+    column_links = {}
+    visited_targets = set()
     first_listing = None
     discovered = []
     blocked = False
     while queued and len(visited) < pages and not stop.is_set():
         url = queued.pop(0)
-        if url in visited:
+        if url in visited or url in visited_targets:
             continue
         if visited and stop.wait(1):
             break
         visited.add(url)
         try:
             html, final = html_fetch(url)
-            from .discovery import discover_links
-            discovered.extend(discover_links(html, final, source))
-            for row in parse_listing(html, final, source):
-                if row['url'] not in seen:
-                    seen.add(row['url'])
+            soup = BeautifulSoup(html, 'lxml')
+            discovered.extend(discover_links(soup, final, source))
+            navigation = soup.select('a[href]')
+            page_rows = list(parse_listing(soup, final, source))
+            if url in column_links and final not in visited_targets and not soup.select_one(
+                    'meta[property="og:type"][content="article" i],meta[name="ArticleTitle" i]'):
+                evidence, label = column_links[url]
+                column = verified_column(source, final, url, evidence, label, page_rows)
+                if column:
+                    discovered.append(column)
+            visited_targets.add(final)
+            for row in page_rows:
+                identity = notice_identity_url(row['url'])
+                if identity not in seen:
+                    seen.add(identity)
                     rows.append(row)
                     if first_listing is None:
                         first_listing = final
-            soup = BeautifulSoup(html, 'lxml')
-            for anchor in soup.select('a[href]'):
+            for anchor in navigation:
                 label = anchor.get_text('', strip=True)
-                category = label in ('招标公告', '采购公告', '采购信息', '招标采购', '招标信息', '采购与招标', '公开招标', '询价公告', '采购意向', '采购计划', '招采公告', '采购招标', '招标与采购', '采购中心', '招标采购中心')
-                if not category and not re.fullmatch(r'下一页|下页|Next|[>›»]+', label, re.I) and anchor.get('rel') != ['next']:
+                category = label in COLUMN_LABELS
+                following = 'next' in (anchor.get('rel') or ()) or re.fullmatch(r'下一页|下页|Next|[>›»]+', label, re.I)
+                if not category and not following:
                     continue
                 link = urldefrag(urljoin(final, anchor['href']))[0]
                 if len(queued) >= 20:
                     break
-                if urlsplit(link).scheme in ('https', 'http') and urlsplit(link).hostname == urlsplit(final).hostname and link not in visited and link not in queued:
+                if public_navigation_url(link) and urlsplit(link).hostname == urlsplit(final).hostname and link not in visited and link not in queued:
                     queued.append(link)
+                    if category and not following:
+                        column_links[link] = (final, label)
         except ValueError as error:
             if not rows:
                 raise

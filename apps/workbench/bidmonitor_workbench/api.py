@@ -41,6 +41,7 @@ from .alert_api import alert_router
 from .alerts import AlertService
 from .alerts_providers import AlertProviders
 from .original_url import public_original_host
+from .personal_api import personal_router
 from .version import VERSION
 from .security import SecurityStore, COOKIE, SESSION_SECONDS, RequestBodyLimitMiddleware, NoticeRequestLimitError
 from .paths import database_path, runtime_home
@@ -300,6 +301,7 @@ def create_app(db_path=None, security=None, *, library_read_only=False, external
         started = time.monotonic()
         request_id = uuid.uuid4().hex
         path, method = request.url.path, request.method
+        personal = path.startswith('/api/personal/')
         user = auth.session(request.cookies.get(COOKIE)) if auth else {'id':0,'username':'local','role':'admin','source_access':True,'source_access_revision':'0','csrf':''}
         request.state.user = user
         if auth and (path.startswith('/api/') and path not in ('/api/health','/api/auth/login')):
@@ -310,7 +312,7 @@ def create_app(db_path=None, security=None, *, library_read_only=False, external
                 await run_in_threadpool(auth.audit,user['id'],'permission_denied',path,403)
                 return JSONResponse({'detail':'需要管理员权限'},status_code=403)
             if method not in ('GET','HEAD','OPTIONS'):
-                if path not in ('/api/auth/logout','/api/auth/password','/api/auth/source-requests') and user['role'] == 'viewer':
+                if not personal and path not in ('/api/auth/logout','/api/auth/password','/api/auth/source-requests') and user['role'] == 'viewer':
                     await run_in_threadpool(auth.audit,user['id'],'permission_denied',path,403)
                     return JSONResponse({'detail':'只读账号不能修改数据'},status_code=403)
                 import hmac
@@ -333,11 +335,11 @@ def create_app(db_path=None, security=None, *, library_read_only=False, external
         if external_collector and collection_command(method, path):
             return JSONResponse({'detail': '采集由独立进程运行，请通过已连接采集进程的网关操作'}, status_code=503)
         if library_read_only and method not in ('GET', 'HEAD', 'OPTIONS') and path.startswith('/api/'):
-            separate_store_operation = path.startswith(('/api/auth/', '/api/admin/users', '/api/admin/source-requests/', '/api/admin/alerts/'))
+            separate_store_operation = personal or path.startswith(('/api/auth/', '/api/admin/users', '/api/admin/source-requests/', '/api/admin/alerts/'))
             if not separate_store_operation:
                 return JSONResponse({'detail': '此入口以只读方式连接服务器公告库'}, status_code=403)
         response = await call_next(request)
-        if method not in ('GET','HEAD','OPTIONS') and response.status_code < 400:
+        if not personal and method not in ('GET','HEAD','OPTIONS') and response.status_code < 400:
             with cache_lock:
                 meta_cache.clear()
         elapsed = time.monotonic() - started
@@ -346,7 +348,7 @@ def create_app(db_path=None, security=None, *, library_read_only=False, external
         stats['errors'] += int(response.status_code >= 500)
         stats['slow_requests'] += int(elapsed > 2)
         response.headers['X-Request-ID'] = request_id
-        if auth and user and method not in ('GET','HEAD','OPTIONS') and not path.startswith('/api/auth/'):
+        if auth and user and not personal and method not in ('GET','HEAD','OPTIONS') and not path.startswith('/api/auth/'):
             await run_in_threadpool(auth.audit,user['id'],method,path,response.status_code)
         logging.getLogger('bidmonitor.access').info('request id=%s method=%s path=%s status=%s seconds=%.3f',request_id,method,path,response.status_code,elapsed)
         return response
@@ -415,7 +417,8 @@ def create_app(db_path=None, security=None, *, library_read_only=False, external
     @app.get('/api/auth/me')
     def current_user(request: Request):
         fields = ('id', 'username', 'role', 'source_access', 'source_access_revision')
-        return {'user':{k:request.state.user[k] for k in fields},'csrf':request.state.user['csrf']}
+        return {'user':{k:request.state.user[k] for k in fields},'csrf':request.state.user['csrf'],
+                'personal_enabled': auth is not None}
 
     @app.get('/api/auth/source-requests/{project_id}')
     def notice_receipt(project_id: str, request: Request):
@@ -571,13 +574,19 @@ def create_app(db_path=None, security=None, *, library_read_only=False, external
             return None
         return collector.source_scope(industry, sector)
 
+    if auth is not None:
+        app.include_router(personal_router(auth, store, notice_access, query_source_scope))
+
     @app.get("/api/projects")
     def search(request: Request, q: str = Query("", max_length=300), region: str = "", notice_type: list[str] | None = Query(None, max_length=100),
                source: str = "", date_from: date | None = None, date_to: date | None = None,
                scope: Literal["all", "title"] = "all", limit: int = Query(20, ge=1, le=100),
                offset: int = Query(0, ge=0), tracked: bool = False, industry: str = "", category: str = "",
                availability: Literal["active", "open", "unknown", "closed", "all"] = "all",
-               refine: str = Query("", max_length=300), source_sector: str = ""):
+               refine: str = Query("", max_length=300), source_sector: str = "",
+               exclude: str = Query("", max_length=300), recent_days: int = 0,
+               group_titles: bool = False, group_member_of: str = Query("", max_length=128),
+               group_snapshot: int | None = Query(None, ge=0, le=2**63-1)):
         if date_from and date_to and date_from > date_to:
             raise ValueError("开始日期不能晚于结束日期")
         access = notice_access(request)
@@ -587,14 +596,17 @@ def create_app(db_path=None, security=None, *, library_read_only=False, external
         return store.search(q, region, notice_type, source, str(date_from or ""), str(date_to or ""),
                             scope, limit, offset, tracked, industry, category, availability, refine,
                             source_ids=sources['ids'] if sources is not None else None,
-                            source_names=sources['names'] if sources is not None else (), source_access=access)
+                            source_names=sources['names'] if sources is not None else (), source_access=access,
+                            exclude=exclude, recent_days=recent_days, group_titles=group_titles, group_member_of=group_member_of,
+                            through_rowid=group_snapshot if group_titles else None)
 
     @app.get("/api/export")
     def export(request: Request, q: str = "", region: str = "", notice_type: list[str] | None = Query(None, max_length=100), source: str = "",
                date_from: date | None = None, date_to: date | None = None,
                scope: Literal["all", "title"] = "all", tracked: bool = False, industry: str = "", category: str = "",
                availability: Literal["active", "open", "unknown", "closed", "all"] = "all",
-               refine: str = Query("", max_length=300), source_sector: str = ""):
+               refine: str = Query("", max_length=300), source_sector: str = "",
+               exclude: str = Query("", max_length=300), recent_days: int = 0):
         if date_from and date_to and date_from > date_to:
             raise ValueError("开始日期不能晚于结束日期")
         access = notice_access(request)
@@ -604,7 +616,8 @@ def create_app(db_path=None, security=None, *, library_read_only=False, external
         rows = store.search(q, region, notice_type, source, str(date_from or ""), str(date_to or ""),
                             scope, 10000, 0, tracked, industry, category, availability, refine,
                             source_ids=sources['ids'] if sources is not None else None,
-                            source_names=sources['names'] if sources is not None else (), source_access=access)["items"]
+                            source_names=sources['names'] if sources is not None else (), source_access=access,
+                            exclude=exclude, recent_days=recent_days)["items"]
         stream = io.StringIO(newline="")
         writer = csv.writer(stream)
         columns = {"title": "标题", "url": "原始URL", "published_at": "公告发布时间"}

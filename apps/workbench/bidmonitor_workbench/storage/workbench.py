@@ -5,14 +5,17 @@ import re
 import sqlite3
 import uuid
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urldefrag, urlsplit
 from .taxonomy import NOTICE_TYPES, INDUSTRIES, CATEGORIES, classify_notice, suggest_category, suggest_industry
 from .taxonomy import is_result_notice, DISCOVERY_TYPES
-from .availability import availability_state, availability_fields
+from .availability import CHINA_TIME, availability_state, availability_fields
 from .notice_title import locked_search_anchor
+from .notice_groups import notice_group_page
 from .source_visibility import FULL_ACCESS, SourceAccess, locked_date, locked_label, locked_record_title, visible_record
+from .notice_aliases import existing_project_id, install_notice_aliases, url_keys
 from ..source_policy import excluded_aggregator_url
 
 
@@ -28,6 +31,17 @@ def project_revision(row):
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@lru_cache(maxsize=4096)
+def _publication_day(value):
+    try:
+        timestamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if timestamp.tzinfo is not None:
+            timestamp = timestamp.astimezone(CHINA_TIME)
+        return timestamp.date().isoformat()
+    except (ValueError, AttributeError, OverflowError):
+        return ''
 
 
 def classify(title):
@@ -100,6 +114,39 @@ def _keyword_filter(terms, access, indexed):
         branches.append('(' + ' AND '.join([*raw, 'source_allowed(p.id)']) + ')')
         args.extend(values)
     return ['(' + ' OR '.join(branches) + ')' if branches else '0'], args
+
+
+def exclusion_terms(value):
+    words = list(dict.fromkeys(w for w in re.split(r'[\s,，、]+', value.strip()) if w))
+    if len(words) > 12:
+        raise ValueError("排除词最多 12 个")
+    return words
+
+
+def _exclude_titles(terms, access, indexed):
+    """Exclude any matching term, using only the title this account may see."""
+    raw, raw_args = _title_candidates(terms)
+    raw_match = '(' + ' OR '.join(raw) + ')'
+    if access.all_sources:
+        return 'NOT ' + raw_match, raw_args
+
+    public_terms = [word for word in terms if locked_search_anchor(word) is not None]
+    public_match, args = '0', []
+    if public_terms:
+        if indexed:
+            cached = ' OR '.join('instr(title,?)>0' for _ in public_terms)
+            public_match = (
+                f'p.rowid IN (SELECT project_rowid FROM locked_notice_titles WHERE {cached} '
+                'UNION ALL SELECT p.rowid FROM locked_notice_titles d INDEXED BY locked_titles_pending '
+                'CROSS JOIN projects p ON p.rowid=d.project_rowid '
+                f'WHERE d.title IS NULL AND excluded_title_matches({_PUBLIC_TITLE}))'
+            )
+            args = public_terms
+        else:
+            public_match = f'excluded_title_matches({_PUBLIC_TITLE})'
+    if 'approved' in access.states.values():
+        return f'NOT (CASE WHEN source_allowed(p.id) THEN {raw_match} ELSE {public_match} END)', raw_args + args
+    return 'NOT (' + public_match + ')', args
 
 
 def _install_title_index(db):
@@ -251,6 +298,7 @@ class WorkbenchStore:
             migrate_source_counts(db)
             _install_title_index(db)
             db.commit()
+            install_notice_aliases(db)
             _fill_title_index(db)
 
     @contextmanager
@@ -273,7 +321,7 @@ class WorkbenchStore:
         # Hash routers encode the actual announcement identity in the fragment.
         if not urlsplit(url).fragment.startswith(('/', '!/')):
             url = urldefrag(url)[0]
-        key = hashlib.sha256(url.encode()).hexdigest() if url else uuid.uuid4().hex
+        key, stable = url_keys(url) if url else (uuid.uuid4().hex, None)
         fields = ("title", "source", "region", "published_at", "deadline", "budget",
                   "purchaser", "agency", "project_no", "content")
         values = {k: str(data.get(k) or "").strip() for k in fields}
@@ -282,8 +330,10 @@ class WorkbenchStore:
                       created_at=now(), updated_at=now())
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            old = db.execute("SELECT * FROM projects WHERE id=?", (key,)).fetchone()
+            existing = existing_project_id(db, key, stable) if url else None
+            old = db.execute("SELECT * FROM projects WHERE id=?", (existing,)).fetchone() if existing else None
             if old:
+                key = old['id']
                 if not source_access.allows(key):
                     return key, False
                 # A list refresh must not erase a previously fetched detail page.
@@ -292,7 +342,7 @@ class WorkbenchStore:
                 if values['published_at'] and old['published_at'].startswith(values['published_at']):
                     values['published_at'] = old['published_at']
                 updates = {k: v for k, v in values.items()
-                           if k not in ("id", "created_at", "detail_status", "updated_at") and v and v != old[k]}
+                           if k not in ("id", "url", "created_at", "detail_status", "updated_at") and v and v != old[k]}
                 if preserve_source and old['source']:
                     updates.pop('source', None)
                 if values["content"]:
@@ -306,6 +356,9 @@ class WorkbenchStore:
                 values['category'] = data.get('category') or suggest_category(values['title'])
                 db.execute("INSERT INTO projects (" + ",".join(values) + ") VALUES (" +
                            ",".join("?" for _ in values) + ")", tuple(values.values()))
+            if stable is not None and stable != key:
+                db.execute('INSERT OR IGNORE INTO project_url_aliases(identity_id,project_id) VALUES (?,?)',
+                           (stable, key))
             if source_id is not None:
                 db.execute('INSERT OR IGNORE INTO project_sources VALUES (?,?)', (source_id, key))
                 if round_id is not None and old is None:
@@ -325,13 +378,43 @@ class WorkbenchStore:
         for row in rows:
             self.upsert_project(dict(row) | {"published_at": row["publish_date"]})
 
+    def latest_project_rowid(self):
+        with self.connection() as db:
+            return db.execute("SELECT coalesce(max(rowid),0) FROM projects").fetchone()[0]
+
     def search(self, q="", region="", notice_type="", source="", date_from="", date_to="",
-               scope="all", limit=20, offset=0, tracked=False, industry="", category="", availability="all", refine="", source_ids=None, source_names=(), source_access=FULL_ACCESS):
+               scope="all", limit=20, offset=0, tracked=False, industry="", category="", availability="all", refine="", source_ids=None, source_names=(), source_access=FULL_ACCESS,
+               *, exclude="", recent_days=0, after_rowid=None, through_rowid=None, project_ids=None,
+               group_titles=False, group_member_of=""):
         if availability not in ("active", "open", "unknown", "closed", "all"):
             raise ValueError("未知截止状态筛选")
+        if group_member_of and not group_titles:
+            raise ValueError("查看同名记录须开启同名分组")
         checked_at = datetime.now(timezone.utc)
         clauses, args = ["p.search_visible=1"], []
         terms = [*q.strip().split()[:12], *refine.strip().split()]
+        excluded = exclusion_terms(exclude)
+        if recent_days not in (0, 1, 7, 30):
+            raise ValueError("快捷日期可选今天、近 7 天或近 30 天")
+        if recent_days:
+            if date_from or date_to:
+                raise ValueError("快捷日期与自定义日期只能选一种")
+            today = checked_at.astimezone(CHINA_TIME).date()
+            first = today - timedelta(days=recent_days - 1)
+            # Index the nearby ISO dates before converting timestamps across midnight.
+            clauses.extend(["p.published_at>=?", "p.published_at<?",
+                            "publication_day(p.published_at) BETWEEN ? AND ?"])
+            args.extend([(first - timedelta(days=1)).isoformat(), (today + timedelta(days=2)).isoformat(),
+                         first.isoformat(), today.isoformat()])
+        if after_rowid is not None:
+            clauses.append("p.rowid>?")
+            args.append(after_rowid)
+        if through_rowid is not None:
+            clauses.append("p.rowid<=?")
+            args.append(through_rowid)
+        if project_ids is not None:
+            clauses.append("p.id IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(list(project_ids)))
         types = [notice_type] if isinstance(notice_type, str) else (notice_type or [])
         types = list(dict.fromkeys(t for t in types if t))
         if types:
@@ -359,7 +442,7 @@ class WorkbenchStore:
         if date_to:
             clauses.append("p.published_at<>'' AND substr(p.published_at,1,10)<=?")
             args.append(date_to)
-        if (date_from or date_to) and not source_access.all_sources:
+        if (date_from or date_to or recent_days) and not source_access.all_sources:
             clauses.append("(source_allowed(p.id) OR locked_date(p.published_at)<>'')")
         if tracked:
             clauses.append("l.id IS NOT NULL")
@@ -384,23 +467,39 @@ class WorkbenchStore:
 
         base = " FROM projects p LEFT JOIN leads l ON l.project_id=p.id"
         with self.connection() as db:
+            if recent_days or group_titles:
+                db.create_function("publication_day", 1, _publication_day, deterministic=True)
             if not source_access.all_sources:
                 db.create_function("source_allowed", 1, source_access.allows, deterministic=True)
                 db.create_function("locked_label", 2, locked_label, deterministic=True)
                 db.create_function("locked_date", 1, locked_date, deterministic=True)
                 words = tuple(term.casefold() for term in terms)
                 db.create_function("title_matches", 1, lambda title: all(word in title for word in words), deterministic=True)
+                if excluded:
+                    omitted = tuple(word.casefold() for word in excluded)
+                    db.create_function("excluded_title_matches", 1, lambda title: any(word in title.casefold() for word in omitted), deterministic=True)
             db.create_function("announcement_state", 3,
                                lambda deadline, kind, title: availability_state(deadline, kind, title, checked_at),
                                deterministic=True)
-            if terms and not self.read_only and not source_access.all_sources:
+            if (terms or excluded) and not self.read_only and not source_access.all_sources:
                 _fill_title_index(db, one_batch=True)
             db.execute("BEGIN")
-            if terms:
+            if group_titles:
+                latest = db.execute("SELECT coalesce(max(rowid),0) FROM projects").fetchone()[0]
+                group_snapshot = latest if through_rowid is None else min(through_rowid, latest)
+                if through_rowid is None:
+                    clauses.append("p.rowid<=?")
+                    args.append(group_snapshot)
+            if terms or excluded:
                 indexed = not source_access.all_sources and db.execute(
                     "SELECT 1 FROM schema_migrations WHERE version='locked-notice-titles-v1'").fetchone() is not None
+            if terms:
                 matches, values = _keyword_filter(terms, source_access, indexed)
                 clauses.extend(matches)
+                args.extend(values)
+            if excluded:
+                predicate, values = _exclude_titles(excluded, source_access, indexed)
+                clauses.append(predicate)
                 args.extend(values)
             where = " WHERE " + " AND ".join(clauses)
             if source_ids is not None:
@@ -410,15 +509,30 @@ class WorkbenchStore:
                 db.execute("CREATE TEMP TABLE scoped_source_names(name TEXT PRIMARY KEY)")
                 db.executemany("INSERT OR IGNORE INTO scoped_source_ids VALUES (?)", ((key,) for key in source_ids))
                 db.executemany("INSERT OR IGNORE INTO scoped_source_names VALUES (?)", ((name,) for name in source_names))
-            total = db.execute("SELECT COUNT(*)" + base + where, args).fetchone()[0]
+            group_counts = {}
+            if group_titles:
+                group_counts, total, has_more = notice_group_page(
+                    db, base, where, args, member_of=group_member_of, limit=limit, offset=offset,
+                    split_access=not source_access.all_sources and 'approved' in source_access.states.values())
+                # The IDs were authorized in this transaction. Fetch the full
+                # projection only for the selected page, including per-ID locks.
+                page_where = " WHERE p.id IN (SELECT value FROM json_each(?))"
+                page_args = (json.dumps(list(group_counts)), limit, 0)
+            else:
+                total = db.execute("SELECT COUNT(*)" + base + where, args).fetchone()[0]
+                page_where, page_args = where, (*args, limit, offset)
             labels = "" if source_access.all_sources else f",p.agency,p.project_no,{_SOURCE_LABELS} AS _source_labels"
             rows = db.execute(f"""
                 SELECT p.id,p.title,p.url,p.source,p.region,p.industry,p.category,p.notice_type,p.published_at,p.deadline,
                        p.budget,p.purchaser,p.detail_status,p.created_at,substr(p.content,1,160) AS excerpt,
                        l.id AS lead_id,l.owner,l.stage{labels}
-                """ + base + where + " ORDER BY p.published_at DESC,p.created_at DESC,p.id LIMIT ? OFFSET ?",
-                (*args, limit, offset)).fetchall()
-        return {"total": total, "items": [visible_record(dict(r) | availability_fields(dict(r), checked_at), source_access) for r in rows],
+                """ + base + page_where + " ORDER BY p.published_at DESC,p.created_at DESC,p.id LIMIT ? OFFSET ?",
+                page_args).fetchall()
+        items = [visible_record(dict(r) | availability_fields(dict(r), checked_at), source_access) for r in rows]
+        if group_titles:
+            for item in items:
+                item["record_count"] = group_counts[item["id"]]
+        return {"total": total, "items": items, **({"has_more": has_more, "group_snapshot": group_snapshot} if group_titles else {}),
                 "limit": limit, "offset": offset, "availability": availability,
                 "checked_at": checked_at.isoformat(), "deadline_timezone": "Asia/Shanghai"}
 

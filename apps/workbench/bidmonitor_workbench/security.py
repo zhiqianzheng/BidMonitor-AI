@@ -75,6 +75,14 @@ class SecurityStore:
                 CREATE INDEX IF NOT EXISTS account_notice_states ON account_notice_requests(user_id,status);
                 CREATE INDEX IF NOT EXISTS account_notice_changes ON account_notice_requests(user_id,change_id);
                 CREATE INDEX IF NOT EXISTS notice_request_queue ON account_notice_requests(status,change_id);
+                CREATE TABLE IF NOT EXISTS personal_subscriptions(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL, filters TEXT NOT NULL, read_through INTEGER NOT NULL,
+                    UNIQUE(user_id,name));
+                CREATE TABLE IF NOT EXISTS personal_favorites(
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    project_id TEXT NOT NULL, PRIMARY KEY(user_id,project_id));
                 CREATE TABLE IF NOT EXISTS login_attempts(
                     id INTEGER PRIMARY KEY, subject TEXT NOT NULL, at INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS login_attempts_subject ON login_attempts(subject,at);

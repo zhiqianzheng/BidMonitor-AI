@@ -3,7 +3,6 @@ import argparse
 from collections import defaultdict
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
-import hashlib
 import json
 import math
 import os
@@ -26,6 +25,7 @@ from .collectors.registry import redact_url_secrets, source_identity
 from .collectors.sources import catalogue
 from .source_policy import excluded_aggregator_source, excluded_aggregator_url
 from .storage.availability import CHINA_TIME
+from .storage.notice_aliases import existing_project_id, url_keys
 from .storage.taxonomy import is_result_notice
 from .storage.workbench import WorkbenchStore
 
@@ -48,12 +48,6 @@ def timestamp(value, local=False):
         return parsed.timestamp()
     except (TypeError, ValueError, OverflowError):
         return None
-
-
-def project_key(url):
-    if not urlsplit(url).fragment.startswith(('/', '!/')):
-        url = urldefrag(url)[0]
-    return hashlib.sha256(url.encode()).hexdigest()
 
 
 def publication_clock(html, selector, day):
@@ -245,7 +239,7 @@ class PriorityCollector:
         self.db.execute('''INSERT INTO hosts VALUES(?,?) ON CONFLICT(host) DO UPDATE
             SET until_time=max(until_time,excluded.until_time)''', (host, until))
 
-    def _detail_candidate(self, channel, rows, first_page, seen):
+    def _detail_candidate(self, channel, rows, first_page, seen, project_ids):
         if not channel['baseline'] or channel['url'] not in self.clock_selectors:
             return None
         today = datetime.fromtimestamp(seen, CHINA_TIME).date().isoformat()
@@ -258,7 +252,7 @@ class PriorityCollector:
             if (target.scheme, target.netloc.lower()) != (allowed.scheme, allowed.netloc.lower()):
                 continue
             if not self.db.execute('SELECT 1 FROM observations WHERE url=? AND project=?',
-                                   (channel['url'], project_key(url))).fetchone():
+                                   (channel['url'], project_ids[url])).fetchone():
                 return row
         return None
 
@@ -323,13 +317,16 @@ class PriorityCollector:
                     and not is_result_notice(row['title'], row.get('notice_type', ''))]
             if not rows and not result.get('empty_ok') and not result.get('warnings'):
                 raise FeedUnavailable('未匹配到公开公告，需复核适配', 'needs_adapter')
-            keys = [project_key(row['url']) for row in rows]
-            existing = set()
+            project_ids, existing = {}, set()
             with self.store.connection() as db:
-                for i in range(0, len(keys), 400):
-                    chunk = keys[i:i+400]
-                    existing.update(r[0] for r in db.execute('SELECT id FROM projects WHERE id IN ('+
-                                    ','.join('?' for _ in chunk)+')', chunk))
+                for row in rows:
+                    notice_url = row['url']
+                    original = notice_url if urlsplit(notice_url).fragment.startswith(('/', '!/')) else urldefrag(notice_url)[0]
+                    raw, stable = url_keys(original)
+                    previous = existing_project_id(db, raw, stable)
+                    project_ids[notice_url] = previous or raw
+                    if previous:
+                        existing.add(previous)
             status = 'blocked' if result.get('blocked') else 'partial' if result.get('warnings') else 'success'
             payload = dict(rows=rows, existing=list(existing), head=result.get('head_urls', []), status=status,
                            cursor=result.get('checkpoint'), warnings=result.get('warnings', []),
@@ -339,7 +336,7 @@ class PriorityCollector:
             with self.db:
                 self.db.execute('UPDATE channels SET pending=? WHERE url=?',(json.dumps(payload), url))
             if status == 'success':
-                candidate = self._detail_candidate(channel, rows, set(result.get('first_page_urls', [])), payload['seen'])
+                candidate = self._detail_candidate(channel, rows, set(result.get('first_page_urls', [])), payload['seen'], project_ids)
                 if candidate:
                     self._sample_clock(channel, candidate, payload, stop)
             self._permit(channel)

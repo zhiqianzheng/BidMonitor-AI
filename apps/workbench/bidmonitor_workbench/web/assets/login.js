@@ -8,7 +8,7 @@ document.querySelector('#loginForm').addEventListener('submit',async event => {
     const data=await response.json();
     if (!response.ok) throw new Error(data.detail || '暂时无法登录');
     form.reset();
-    const destination = /^#(?:project\/[A-Za-z0-9_-]{1,128}|settings\/alerts|alerts)$/.test(location.hash) ? location.hash : '';
+    const destination = /^#(?:project\/[A-Za-z0-9_-]{1,128}|settings\/alerts|alerts|subscriptions|favorites)$/.test(location.hash) ? location.hash : '';
     location.replace('/' + destination);
   } catch (e) { error.textContent=e.message || '连接失败，请重试'; }
   finally { button.disabled=false; }

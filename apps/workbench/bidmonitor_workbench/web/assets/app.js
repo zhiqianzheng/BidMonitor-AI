@@ -83,6 +83,7 @@ function updateSourceOptions() {
   if ($('#activeSourceScope')) $('#activeSourceScope').textContent = industry || sector || '全部行业';
   if (!hasSourceAccess()) {
     selectOptions($('#source'), [], '全部来源', '');
+    sourcePicker.sync(false);
     $('#sourceScopeHint').textContent = '';
     return;
   }
@@ -91,6 +92,7 @@ function updateSourceOptions() {
   if (sources.some(s => s.id === 'ccgp')) allowed.add('中国政府采购网');
   const names = (state.meta.sources || []).filter(name => (!industry && !sector) || allowed.has(name) || (industry && name === '手动录入'));
   selectOptions($('#source'), names, (industry || sector) ? '全部相关来源' : '全部来源');
+  sourcePicker.sync(true);
   const sites = new Set(sources.map(s => new URL(s.url).hostname.replace(/^www\./,''))).size;
   const eligible = sources.filter(s => s.enabled && sourceHasName(s, $('#source').value));
   $('#sourceScopeHint').textContent = (industry || sector)
@@ -209,6 +211,7 @@ async function refreshMeta() {
     state.leadSeq++;
     $('#projectResults').replaceChildren();
     $('#leadRows').replaceChildren();
+    workbenchPersonal.clearResults();
     await route();
     if ($('#projectDialog').open && $('#projectForm').dataset.editing) clearProjectEdit();
     if (drafts && drafts.project === state.project?.id) {
@@ -220,15 +223,17 @@ async function refreshMeta() {
 }
 function searchParams(paging = true) {
   const params = new URLSearchParams();
-  for (const [key,id] of Object.entries({q:'query',scope:'scope',industry:'industry',category:'category',region:'region',source:'source',date_from:'dateFrom',date_to:'dateTo',availability:'availability',refine:'refineQuery'})) if ($('#'+id).value) params.set(key, $('#'+id).value.trim());
+  for (const [key,id] of Object.entries({q:'query',scope:'scope',industry:'industry',category:'category',region:'region',source:'source',date_from:'dateFrom',date_to:'dateTo',availability:'availability',refine:'refineQuery',exclude:'excludeQuery'})) if ($('#'+id).value) params.set(key, $('#'+id).value.trim());
+  const recentDays = Number($('#recentDays').value);
+  if (recentDays > 0) params.set('recent_days', recentDays);
   if (!hasSourceAccess()) params.delete('source');
   if (hasSourceAccess() && $('#sourceSector').value) params.set('source_sector', $('#sourceSector').value);
   for (const type of selectedNoticeTypes) params.append('notice_type', type);
   if ($('#tracked').checked) params.set('tracked','true');
-  if (paging) { params.set('offset', state.offset); params.set('limit','20'); }
+  if (paging) { params.set('offset', state.offset); params.set('limit', searchPageSize); }
   return params;
 }
-function projectCard(p) {
+function projectCard(p, favorite) {
   const locked = sourceLocked(p);
   const link = locked ? unlockButton(p) : sourceLink(p.url);
   const direction = p.industry && p.industry !== '待分类' ? tag('项目方向 · ' + p.industry) : '';
@@ -241,29 +246,100 @@ function projectCard(p) {
       <div class="project-meta"><span>发布 <b>${esc(p.published_at || '日期待补全')}</b></span><span>${link}</span></div>
     </div>
     <div class="card-actions">${locked ? '' : `<span class="muted">${esc(p.source || '来源待补全')}</span>`}
+      ${workbenchPersonal.favoriteButton(p.id, favorite)}
       <button class="button ${p.lead_id ? '' : 'primary'}" ${p.lead_id ? 'data-follow' : 'data-convert'}="${esc(p.id)}">${p.lead_id ? '查看跟进 →' : '＋ 加入线索'}</button>
     </div>
   </article>`;
 }
-async function search() {
+
+const searchPageSize = 20;
+let appliedSearchParams = '';
+let memberRequest = 0;
+
+function searchCard(item) {
+  const card = projectCard(item);
+  if (!(item.record_count > 1)) return card;
+  const id = esc(item.id);
+  return `<div class="same-title-group" data-representative="${id}">
+    ${card}
+    <button type="button" class="text-button group-toggle" aria-expanded="false" aria-controls="group-${id}">同名发布记录（${esc(item.record_count)} 条）</button>
+    <div class="group-members" id="group-${id}" hidden></div>
+  </div>`;
+}
+
+async function loadGroupMembers(group, offset) {
+  const panel = $('.group-members', group);
+  const token = String(++memberRequest);
+  panel.dataset.request = token;
+  const current = () => panel.isConnected && !panel.hidden && panel.dataset.request === token;
+  const params = new URLSearchParams(appliedSearchParams);
+  const representative = group.dataset.representative;
+  params.set('group_member_of', representative);
+  params.set('offset', offset);
+  params.set('limit', searchPageSize);
+  panel.innerHTML = '<span role="status" class="muted">正在加载同名记录…</span>';
+  try {
+    const data = await api('/api/projects?' + params);
+    if (!current()) return;
+    const others = data.items.filter(item => item.id !== representative);
+    const memberCards = others.map(item => projectCard(item)).join('');
+    let pager = '';
+    if (offset || data.has_more) {
+      pager = `<div class="pagination"><span>同名记录 · 第 ${Math.floor(offset / searchPageSize) + 1} 页</span><div>
+        <button type="button" class="button" data-member-offset="${offset - searchPageSize}" ${offset ? '' : 'disabled'}>上一页</button>
+        <button type="button" class="button" data-member-offset="${offset + searchPageSize}" ${data.has_more ? '' : 'disabled'}>下一页</button>
+      </div></div>`;
+    }
+    panel.innerHTML = (memberCards || '<span class="muted">本页没有其他同名记录。</span>') + pager;
+    workbenchPersonal.loadFavoriteStatus(panel);
+  } catch (error) {
+    if (current()) panel.innerHTML = `<div class="error-box">${esc(error.message)} <button type="button" class="text-button" data-member-offset="${offset}">重试</button></div>`;
+  }
+}
+
+$('#projectResults').addEventListener('click', event => {
+  const button = event.target.closest('.group-toggle,[data-member-offset]');
+  if (!button) return;
+  const group = button.closest('.same-title-group');
+  const panel = $('.group-members', group);
+  if (button.hasAttribute('data-member-offset')) {
+    loadGroupMembers(group, Number(button.dataset.memberOffset));
+    return;
+  }
+  panel.hidden = !panel.hidden;
+  button.setAttribute('aria-expanded', String(!panel.hidden));
+  if (panel.hidden) panel.replaceChildren();
+  else loadGroupMembers(group, 0);
+});
+
+async function search(params = searchParams()) {
   const sequence = ++state.searchSeq;
+  params.set('offset', state.offset);
+  params.set('group_titles', 'true');
+  $('#prevPage').disabled = true;
+  $('#nextPage').disabled = true;
   $('#projectResults').innerHTML = '<div class="loading">正在查询公告库…</div>';
   try {
-    const data = await api('/api/projects?' + searchParams());
+    const data = await api('/api/projects?' + params);
     if (sequence !== state.searchSeq) return;
+    if (Number.isSafeInteger(data.group_snapshot)) params.set('group_snapshot', data.group_snapshot);
+    appliedSearchParams = params.toString();
     state.total = data.total;
-    $('#resultHint').textContent = ($('#industry').value ? `当前仅搜索${$('#industry').value}相关来源 · ` : '') + '按发布日期排序，日期未知的公告置后';
-    $('#resultCount').textContent = `${data.total.toLocaleString()} 条`;
+    const grouped = typeof data.has_more === 'boolean';
+    $('#resultHint').textContent = (params.has('industry') ? `当前仅搜索${params.get('industry')}相关来源 · ` : '') + '按发布日期排序' + (grouped ? ' · 同名发布记录可展开查看' : '');
+    $('#resultCount').textContent = `${data.total.toLocaleString()} 条原始记录`;
     if (data.items.length) {
-      $('#projectResults').innerHTML = data.items.map(projectCard).join('');
+      $('#projectResults').innerHTML = data.items.map(searchCard).join('');
+      workbenchPersonal.loadFavoriteStatus($('#projectResults'));
     } else if (state.meta?.projects) {
       $('#projectResults').innerHTML = empty('暂无符合条件的公告', '试试减少筛选条件，或使用更简短的关键词。');
     } else {
       const hint = currentAccount.role === 'admin' && !state.meta?.library_read_only ? '可以采集最新公告，也可以录入已有项目。' : '服务器收录公告后，就可以在这里检索。';
       $('#projectResults').innerHTML = empty('公告库暂无数据', hint);
     }
-    $('#pageInfo').textContent = data.total ? `第 ${Math.floor(state.offset / 20) + 1} / ${Math.ceil(data.total / 20)} 页，共 ${data.total} 条` : '暂无结果';
-    $('#prevPage').disabled = state.offset === 0; $('#nextPage').disabled = state.offset + 20 >= data.total;
+    $('#pageInfo').textContent = data.total ? `第 ${Math.floor(state.offset / searchPageSize) + 1} 页 · 本页 ${data.items.length} ${grouped ? '组' : '条'}` : '暂无结果';
+    $('#prevPage').disabled = state.offset === 0;
+    $('#nextPage').disabled = grouped ? !data.has_more : state.offset + searchPageSize >= data.total;
   } catch (error) { if (sequence === state.searchSeq) { $('#projectResults').innerHTML = `<div class="error-box">${esc(error.message)}。可再次点击搜索重试。</div>`; $('#prevPage').disabled = true; $('#nextPage').disabled = true; } }
 }
 function renderStages() {
@@ -291,10 +367,14 @@ async function route() {
   state.detailSeq++;
   if ($('#detailDialog').open) $('#detailDialog').close();
   const showAlerts = (hash === 'alerts' || hash === 'settings/alerts') && currentAccount?.role === 'admin';
-  state.page = showAlerts ? 'settings' : ['search','leads','settings'].includes(hash) ? hash : 'search';
-  $$('.page').forEach(el => el.classList.toggle('active', el.id === 'page-'+state.page));
+  const previousPage = state.page;
+  const valid = ['search','leads','settings'].includes(hash) || workbenchPersonal.isPersonalPage(hash);
+  state.page = showAlerts ? 'settings' : valid ? hash : 'search';
+  const section = workbenchPersonal.isPersonalPage(state.page) ? 'personal' : state.page;
+  $$('.page').forEach(el => el.classList.toggle('active', el.id === 'page-'+section));
   $$('[data-page]').forEach(el => el.classList.toggle('active', el.dataset.page === state.page));
-  $('#breadcrumb').textContent = {search:'标讯搜索',leads:'线索跟进',settings:'数据与成员'}[state.page];
+  $('#breadcrumb').textContent = {search:'标讯搜索',subscriptions:'我的订阅',favorites:'我的收藏',leads:'线索跟进',settings:'数据与成员'}[state.page];
+  if (workbenchPersonal.isPersonalPage(state.page)) await workbenchPersonal.loadPage({reloadList:true, reset:previousPage !== state.page});
   if (state.page === 'search') await search();
   if (state.page === 'leads') await loadLeads();
   if (state.page === 'settings' && state.meta) {
@@ -337,6 +417,8 @@ function renderDetail() {
   $('#detailBody').innerHTML = `<div class="detail-head"><div class="card-top">${typeTag(p.notice_type)}${lead ? tag(lead.stage,'green') : tag('尚未加入线索池')}</div><h2>${esc(p.title)}</h2><div class="project-meta">${locked ? '' : `<span>来源 <b>${esc(p.source || '待补全')}</b></span>`}<span>发布 <b>${esc(p.published_at || '日期待补全')}</b></span></div><div class="detail-actions">${locked ? unlockButton(p) : url ? `<a class="button" href="${esc(url)}" target="_blank" rel="noopener noreferrer">查看原始公告 ↗</a>` : ''}${lead ? '<button class="button primary" data-tab="follow">进入线索跟进 →</button>' : `<button class="button primary" data-convert="${esc(p.id)}">＋ 加入线索池</button>`}</div></div><div class="detail-tabs"><button data-tab="article" class="${state.tab === 'article' ? 'active' : ''}">公告信息</button><button data-tab="follow" class="${state.tab === 'follow' ? 'active' : ''}">线索跟进${lead ? ' · '+p.notes.filter(n => n.kind === 'note').length : ''}</button></div><section id="detail-article" class="detail-section ${state.tab === 'article' ? 'active' : ''}">${noticeArticle(p)}</section><section id="detail-follow" class="detail-section ${state.tab === 'follow' ? 'active' : ''}">${lead ? `<form id="leadForm"><div class="form-grid"><label>负责人<select name="owner">${ownerOptions}</select></label><label>跟进阶段<select name="stage">${state.meta.stage_options.map(s => `<option ${s === lead.stage ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label><label>优先级<select name="priority">${['普通','重要','紧急'].map(s => `<option ${s === lead.priority ? 'selected' : ''}>${s}</option>`).join('')}</select></label><label>下次跟进（本机时间）<input name="next_followup" type="datetime-local" value="${esc(lead.next_followup)}"></label><label>业务联系人<input name="contact_name" maxlength="100" value="${esc(lead.contact_name)}" placeholder="例如：采购项目负责人"></label><label>联系方式<input name="contact_info" maxlength="300" value="${esc(lead.contact_info)}" placeholder="电话、邮箱或其他联系方式"></label></div><div class="form-footer"><span class="muted">负责人可在“数据与成员”中添加。</span><button type="submit" class="button primary">保存跟进信息</button></div></form><div class="notes"><h3>跟进记录</h3><form class="note-form" id="noteForm"><textarea name="body" required maxlength="10000" placeholder="记录沟通结果、客户需求，以及下一步计划…" aria-label="跟进记录内容"></textarea><button class="button" type="submit">＋ 添加记录</button></form><div class="timeline">${p.notes.map(n => `<div class="timeline-item ${n.kind === 'system' ? 'system' : ''}"><small>${esc(prettyTime(n.created_at))} · ${n.kind === 'system' ? '状态记录' : '沟通记录'}</small><p>${esc(n.body)}</p></div>`).join('')}</div></div>` : (state.meta?.library_read_only || currentAccount.role === 'viewer') ? '<p class="muted">本条公告尚无跟进记录。</p>' : empty('将项目加入线索池，开始跟进', '分配负责人、安排下次跟进，并记录每次沟通。', `<button class="button primary" data-convert="${esc(p.id)}">＋ 加入线索池</button>`)}</section>`;
   applyPermissions();
   if (!locked && p.collected_sources?.length > 1) $('.detail-head').insertAdjacentHTML('beforeend', `<p class="muted">收录频道：${p.collected_sources.map(esc).join(' · ')}（相同原文已合并）</p>`);
+  $('.detail-actions').insertAdjacentHTML('beforeend', workbenchPersonal.favoriteButton(p.id));
+  workbenchPersonal.loadFavoriteStatus($('#detailBody'));
   $('.detail-actions').insertAdjacentHTML('beforeend', '<button id="editProject" class="button library-write-only">补充 / 编辑信息</button>');
   applyPermissions();
 }
@@ -430,9 +512,16 @@ $('#industry').addEventListener('change', () => changeSourceIndustry($('#industr
 $('#sourceIndustry').addEventListener('change', () => changeSourceIndustry($('#sourceIndustry').value));
 $('#source').addEventListener('change', updateSourceOptions);
 $('#clearRefine').addEventListener('click', () => { $('#refineQuery').value = ''; state.offset = 0; search(); });
-$('#resetSearch').addEventListener('click', () => { $('#searchForm').reset(); $('#sourceSector').value = ''; updateSourceOptions(); renderSources(); selectedNoticeTypes.clear(); renderNoticeTypes(state.meta?.notice_types || []); $('#noticeType').open = false; state.offset = 0; search(); });
-$('#prevPage').addEventListener('click', () => { state.offset = Math.max(0,state.offset-20); search(); });
-$('#nextPage').addEventListener('click', () => { state.offset += 20; search(); });
+$('#recentDays').addEventListener('change', () => {
+  const custom = $('#recentDays').value === 'custom';
+  $('#customDates').hidden = !custom;
+  if (!custom) { $('#dateFrom').value = ''; $('#dateTo').value = ''; }
+  state.offset = 0;
+  search();
+});
+$('#resetSearch').addEventListener('click', () => { $('#searchForm').reset(); $('#customDates').hidden = true; $('#sourceSector').value = ''; updateSourceOptions(); renderSources(); selectedNoticeTypes.clear(); renderNoticeTypes(state.meta?.notice_types || []); $('#noticeType').open = false; state.offset = 0; search(); });
+$('#prevPage').addEventListener('click', () => { state.offset = Math.max(0, state.offset - searchPageSize); search(new URLSearchParams(appliedSearchParams)); });
+$('#nextPage').addEventListener('click', () => { state.offset += searchPageSize; search(new URLSearchParams(appliedSearchParams)); });
 $('#exportButton').addEventListener('click', () => { if (state.total > 10000) toast('当前最多导出前 10000 条，请缩小筛选范围'); location.href = '/api/export?'+searchParams(false); });
 $('#collectButton').addEventListener('click', e => startCollection(e.currentTarget));
 $('#settingsCollect').addEventListener('click', e => startCollection(e.currentTarget));
@@ -509,9 +598,23 @@ async function poll() {
   } catch { syncServiceUptime(null); }
   finally { setTimeout(poll,5000); }
 }
+workbenchPersonal.bind();
+async function verifySessionOnReturn() {
+  if (!currentAccount || document.visibilityState !== 'visible') return;
+  try {
+    const identity = await api('/api/auth/me');
+    if (identity.user.id !== currentAccount.id || identity.csrf !== csrfToken) {
+      workbenchPersonal.clearResults();
+      location.reload();
+    }
+  } catch { /* The normal session and connectivity handling resumes on the next request. */ }
+}
+document.addEventListener('visibilitychange', verifySessionOnReturn);
+window.addEventListener('pageshow', event => { if (event.persisted) verifySessionOnReturn(); });
 (async () => {
   try {
     const identity=await api('/api/auth/me'); currentAccount=identity.user; csrfToken=identity.csrf;
+    workbenchPersonal.configure(identity.personal_enabled);
     document.body.dataset.role=currentAccount.role;
     applyPermissions();
     if ($('#accountName')) $('#accountName').textContent=currentAccount.username;

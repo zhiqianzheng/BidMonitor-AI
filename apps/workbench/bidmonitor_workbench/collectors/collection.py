@@ -187,16 +187,17 @@ class CollectionService:
         from .registry import source_identity
         with self.lock:
             # Treat http/https spellings and trailing slashes as the same list.
-            known = {source_identity(s) for s in self.catalogue.values()}
+            known = {source_identity({'url': s[field]}) for s in self.catalogue.values()
+                     for field in ('url', 'list_url') if s.get(field)}
             added, duplicate = [], 0
             for source in candidates:
                 if excluded_aggregator_source(source):
                     continue
-                key = source_identity(source)
-                if key in known:
+                keys = {source_identity({'url': source[field]}) for field in ('url', 'list_url') if source.get(field)}
+                if keys & known:
                     duplicate += 1
                     continue
-                known.add(key)
+                known.update(keys)
                 added.append(source)
             # Persist definitions and health atomically, before publishing them in memory.
             with self.store.connection() as db:

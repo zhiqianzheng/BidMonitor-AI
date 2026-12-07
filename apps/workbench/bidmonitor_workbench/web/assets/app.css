@@ -16,3 +16,25 @@
 
 .service-uptime { margin-bottom: 5px; color: #52627a; font-size: 13px; line-height: 1.5; }
 .service-uptime [role="timer"] { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.same-title-group { margin-bottom: 11px; border: 1px solid var(--line); border-radius: 10px; background: white; }
+.same-title-group > .project-card { margin: 0; padding-bottom: 12px; border: 0; box-shadow: none; }
+.group-toggle { display: inline-flex; align-items: center; gap: 7px; margin: 0 18px 12px; padding: 5px; }
+.group-toggle::before { content: '▸'; }
+.group-toggle[aria-expanded="true"]::before { content: '▾'; }
+.group-members { padding: 12px 18px; border-top: 1px solid var(--line); background: var(--bg); border-radius: 0 0 10px 10px; }
+.group-members .project-card { margin: 0; }
+.group-members .project-card + .project-card { margin-top: 8px; }
+.group-members .pagination { flex-wrap: wrap; gap: 8px; }
+@media (max-width: 760px) { .group-members { padding: 10px; } .group-toggle { margin-left: 12px; } }
+
+.source-picker { position: relative; min-width: 0; }
+.filters .source-picker input { padding-right: 28px; text-overflow: ellipsis; }
+.source-picker input::placeholder { color: #586980; opacity: 1; }
+.source-picker::after { content: ''; position: absolute; right: 12px; top: 50%; width: 6px; height: 6px; border: solid #62748a; border-width: 0 1.5px 1.5px 0; transform: translateY(-70%) rotate(45deg); pointer-events: none; }
+.source-popup { position: absolute; z-index: 12; inset: calc(100% + 4px) 0 auto; border: 1px solid #dce2ec; border-radius: 7px; background: white; box-shadow: 0 6px 20px #19304c22; overflow: hidden; }
+.source-choices { max-height: min(16rem, 40vh); overflow-y: auto; overscroll-behavior: contain; }
+.source-choices [role="option"], .source-empty { padding: 8px 10px; font-size: 12px; color: #415269; overflow-wrap: anywhere; }
+.source-choices [role="option"] { cursor: pointer; }
+.source-choices [aria-selected="true"] { font-weight: 600; color: var(--blue); }
+.source-choices [role="option"]:hover, .source-choices .active { background: var(--light); }

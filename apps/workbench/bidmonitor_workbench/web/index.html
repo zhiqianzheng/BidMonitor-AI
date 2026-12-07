@@ -3,19 +3,24 @@
 <head>
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BidMonitor · 招标与销售线索工作台</title>
-  <link rel="stylesheet" href="/assets/app.css?v=uptime-1">
+  <link rel="stylesheet" href="/assets/app.css?v=source-picker-1">
   <link rel="stylesheet" href="/assets/account.css?v=shared-library-1">
   <link rel="stylesheet" href="/assets/alerts.css?v=2">
+  <link rel="stylesheet" href="/assets/personal.css?v=1">
+  <script src="/assets/personal.js?v=1" defer></script>
   <script src="/assets/alerts.js?v=2" defer></script>
-  <script src="/assets/app.js?v=notice-titles-2.2.2" defer></script>
+  <script src="/assets/source-picker.js?v=1" defer></script>
+  <script src="/assets/app.js?v=source-picker-1" defer></script>
 </head>
 <body data-role="viewer" data-source-access="locked" data-library-read-only="true">
   <aside class="sidebar">
     <a class="brand" href="#search"><span class="brand-mark">B<span>·</span></span><span>BidMonitor<small>招标与销售线索</small></span></a>
-    <div class="workspace"><span class="workspace-avatar">团</span><div>我的团队工作台<small>团队版 · 2.1</small></div><span class="live-dot"></span></div>
+    <div class="workspace"><span class="workspace-avatar">团</span><div>我的团队工作台<small>团队版</small></div><span class="live-dot"></span></div>
     <div class="nav-label">工作空间</div>
     <nav aria-label="主导航">
       <a href="#search" data-page="search"><span class="nav-icon">⌕</span>标讯搜索<span class="nav-count" id="navProjects">0</span></a>
+      <a href="#subscriptions" data-page="subscriptions" class="personal-only"><span class="nav-icon" aria-hidden="true">◉</span>我的订阅</a>
+      <a href="#favorites" data-page="favorites" class="personal-only"><span class="nav-icon" aria-hidden="true">☆</span>我的收藏</a>
       <a href="#leads" data-page="leads"><span class="nav-icon">▤</span>线索跟进<span class="nav-count" id="navLeads">0</span></a>
       <a href="#settings" data-page="settings"><span class="nav-icon">⚙</span>数据与成员</a>
     </nav>
@@ -30,12 +35,59 @@
         <div class="stats" id="stats"></div>
         <form class="search-box" id="searchForm">
           <div class="search-line"><span class="search-symbol">⌕</span><input id="query" name="q" aria-label="搜索关键词" placeholder="搜索公告标题，多个词用空格分隔" maxlength="300"><select id="scope" aria-label="搜索范围"><option value="title">只搜标题</option></select><button class="button primary" type="submit">搜索标讯</button></div>
-          <div class="filters"><input id="availability" type="hidden" value="all"><label>来源行业<select id="industry"><option value="">全部行业</option></select></label><label>采购类别<select id="category"><option value="">工程 / 货物 / 服务</option></select></label><label>地区<select id="region"><option value="">全部地区</option></select></label><div class="filter-field"><span id="noticeTypeLabel">公告类型 · 可多选</span><details id="noticeType" class="multi-select"><summary aria-labelledby="noticeTypeLabel noticeTypeSummary"><span id="noticeTypeSummary">全部类型</span><span aria-hidden="true">⌄</span></summary><div class="multi-panel"><div class="multi-actions"><button type="button" class="text-button" id="noticeTypeAll">全选</button><button type="button" class="text-button" id="noticeTypeClear">清除筛选</button></div><div id="noticeTypeOptions" role="group" aria-label="选择公告类型"></div><small>可勾选多个；未勾选时不限类型</small></div></details></div><label class="source-access-only">来源<select id="source"><option value="">全部来源</option></select></label><label>发布起始<input type="date" id="dateFrom"></label><label>发布截止<input type="date" id="dateTo"></label><div class="filter-field refine-filter"><label for="refineQuery">结果内关键词 · 二次筛选</label><div class="refine-line"><input id="refineQuery" type="search" maxlength="300" placeholder="例如：设备 维修（全部匹配）" aria-describedby="refineHelp"><button class="button" type="submit">应用关键词</button><button class="text-button" type="button" id="clearRefine">清除</button></div><small id="refineHelp">与上方关键词及所有筛选条件同时满足；多个词用空格分隔。按标题匹配。</small></div></div>
-          <p class="source-scope-hint admin-only library-write-only" id="sourceScopeHint" aria-live="polite"></p><div class="search-bottom"><label class="check"><input type="checkbox" id="tracked"> 仅看已加入线索池</label><span class="muted" id="searchSourceHelp">公告原文需开通来源访问权限</span><button type="button" class="text-button" id="resetSearch">重置筛选</button></div>
+          <input id="availability" type="hidden" value="all">
+          <div class="filters search-primary-filters">
+            <label>地区<select id="region"><option value="">全部地区</option></select></label>
+            <div class="filter-field"><span id="noticeTypeLabel">公告类型 · 可多选</span><details id="noticeType" class="multi-select"><summary aria-labelledby="noticeTypeLabel noticeTypeSummary"><span id="noticeTypeSummary">全部类型</span><span aria-hidden="true">⌄</span></summary><div class="multi-panel"><div class="multi-actions"><button type="button" class="text-button" id="noticeTypeAll">全选</button><button type="button" class="text-button" id="noticeTypeClear">清除筛选</button></div><div id="noticeTypeOptions" role="group" aria-label="选择公告类型"></div><small>未勾选时不限公告类型</small></div></details></div>
+            <label>发布时间<select id="recentDays"><option value="0">不限日期</option><option value="1">今天</option><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="custom">自定义日期</option></select></label>
+            <label>排除词<input id="excludeQuery" type="search" maxlength="300" placeholder="例如：家用、回收"></label>
+          </div>
+          <div class="filters search-dates" id="customDates" hidden>
+            <label>发布起始<input type="date" id="dateFrom"></label><label>发布截止<input type="date" id="dateTo"></label>
+          </div>
+          <details class="more-search-filters"><summary>更多筛选</summary>
+            <div class="filters search-secondary-filters">
+              <label>来源行业<select id="industry"><option value="">全部行业</option></select></label>
+              <label>采购类别<select id="category"><option value="">工程 / 货物 / 服务</option></select></label>
+              <div class="filter-field source-access-only"><label for="sourceInput" id="sourceLabel">来源</label>
+                <select id="source" hidden aria-label="已选来源"><option value="">全部来源</option></select>
+                <div class="source-picker" id="sourcePicker">
+                  <input id="sourceInput" type="text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="sourceChoices" aria-expanded="false" autocomplete="off" spellcheck="false" placeholder="全部来源">
+                  <div class="source-popup" id="sourcePopup" hidden>
+                    <div id="sourceChoices" class="source-choices" role="listbox" aria-labelledby="sourceLabel"></div>
+                    <div id="sourceEmpty" class="source-empty" role="status" hidden>没有匹配的来源</div>
+                  </div>
+                </div>
+              </div>
+              <div class="filter-field refine-filter"><label for="refineQuery">结果内关键词 · 二次筛选</label><div class="refine-line"><input id="refineQuery" type="search" maxlength="300" placeholder="例如：设备 维修（全部匹配）" aria-describedby="refineHelp"><button class="button" type="submit">应用关键词</button><button class="text-button" type="button" id="clearRefine">清除</button></div><small id="refineHelp">多个词用空格分隔，全部匹配公告标题。</small></div>
+            </div>
+            <p class="source-scope-hint admin-only library-write-only" id="sourceScopeHint" aria-live="polite"></p>
+            <label class="check tracked-filter"><input type="checkbox" id="tracked">仅看已加入线索池</label>
+          </details>
+          <div class="search-bottom"><span class="muted" id="searchSourceHelp">公告原文按条解锁</span><button type="button" class="text-button" id="resetSearch">重置筛选</button></div>
         </form>
-        <div class="section-toolbar"><div><h2>公告库 <span id="resultCount" class="count-label">0 条</span></h2><span class="muted" id="resultHint">按发布日期排序 · 日期未知的公告置后</span></div><div class="toolbar-actions"><button class="button" id="exportButton">↓ 导出结果</button><button class="button library-write-only" id="addProjectButton">＋ 录入项目</button></div></div>
+        <div class="save-search personal-only">
+          <label for="subscriptionName">保存当前条件</label>
+          <input id="subscriptionName" type="text" maxlength="80" autocomplete="off" placeholder="订阅名称（选填）">
+          <button type="button" class="button" id="saveSubscription">订阅这次搜索</button>
+        </div>
+        <div class="section-toolbar"><div><h2>公告库 <span id="resultCount" class="count-label">0 条原始记录</span></h2><span class="muted" id="resultHint">按发布日期排序</span></div><div class="toolbar-actions"><button class="button" id="exportButton">↓ 导出原始记录</button><button class="button library-write-only" id="addProjectButton">＋ 录入项目</button></div></div>
         <div id="projectResults" aria-live="polite"></div>
         <div class="pagination"><span id="pageInfo"></span><div><button class="button" id="prevPage">上一页</button><button class="button" id="nextPage">下一页</button></div></div>
+      </section>
+      <section class="page" id="page-personal">
+        <div class="page-heading"><div><h1 id="personalTitle">我的订阅</h1><p id="personalIntro"></p></div><button class="button" type="button" id="refreshPersonal">刷新</button></div>
+        <div id="subscriptionControls" class="panel subscription-controls" hidden>
+          <label>已保存的订阅<select id="subscriptionSelect"></select></label>
+          <div><span id="subscriptionCriteria" class="muted"></span></div>
+          <button type="button" class="text-button" id="deleteSubscription">删除订阅</button>
+        </div>
+        <div class="section-toolbar" id="subscriptionToolbar" hidden>
+          <div class="subscription-tabs" role="group" aria-label="订阅结果范围"><button type="button" id="showNew" aria-pressed="true">仅看新增</button><button type="button" id="showAll" aria-pressed="false">全部匹配</button></div>
+          <button type="button" class="button" id="markSubscriptionRead" hidden>将本批新增标为已看</button>
+        </div>
+        <div id="personalResults" aria-live="polite"></div>
+        <div class="pagination" id="personalPager" hidden><span id="personalCount"></span><div><button class="button" id="prevPersonal" type="button">上一页</button><button class="button" id="nextPersonal" type="button">下一页</button></div></div>
       </section>
       <section class="page" id="page-leads">
         <div class="page-heading"><div><div class="eyebrow">TURN INTEREST INTO PROGRESS</div><h1>让每条线索都有下一步</h1><p>按负责人和阶段推进机会，保留每一次沟通与决策。</p></div><a class="button primary" href="#search">＋ 从公告库添加</a></div>

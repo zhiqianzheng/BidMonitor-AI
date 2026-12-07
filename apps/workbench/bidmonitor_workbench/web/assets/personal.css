@@ -1,0 +1,31 @@
+body:not([data-personal-enabled="true"]) .personal-only { display: none !important; }
+.search-primary-filters { grid-template-columns: 1fr 1fr 1fr 1.5fr; }
+.search-dates { grid-template-columns: repeat(2, minmax(0, 200px)); }
+.more-search-filters { margin-top: 16px; }
+.more-search-filters > summary { width: fit-content; cursor: pointer; color: #516781; font-size: 12px; }
+.search-secondary-filters { grid-template-columns: repeat(3,minmax(0,1fr)); margin-top: 12px; }
+.tracked-filter { margin-top: 12px; }
+.search-bottom { margin-top: 12px; }
+.save-search { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: -13px 0 24px; }
+.save-search label, .subscription-controls label { color: #52647b; font-size: 12px; }
+.save-search input { max-width: 100%; width: 190px; font-size: 12px; }
+.save-search .button, .favorite-toggle[aria-pressed="true"] { border-color: #b1c8ec; color: #245cb0; background: #f2f7ff; }
+.subscription-controls { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; margin-bottom: 20px; padding: 18px; }
+.subscription-controls > label { display: grid; gap: 6px; max-width: 100%; }
+.subscription-controls select { max-width: 100%; min-width: min(210px, 100%); }
+.subscription-controls > div { flex: 1; min-width: min(180px,100%); overflow-wrap: anywhere; }
+.subscription-tabs { display: inline-flex; border-radius: 7px; border: 1px solid var(--line); overflow: hidden; }
+.subscription-tabs button { padding: 8px 12px; font-size: 12px; color: #516781; border: 0; background: white; }
+.subscription-tabs button[aria-pressed="true"] { background: var(--light); color: var(--blue); font-weight: 600; }
+.favorite-toggle { font-size: 12px; }
+@media (max-width:760px) {
+  .sidebar nav { flex-wrap: wrap; }
+  .search-primary-filters, .search-secondary-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .search-primary-filters label:nth-child(3), .search-secondary-filters label:nth-child(3) { grid-column: auto; }
+  .save-search { gap: 7px; align-items: stretch; }
+  .save-search input { flex: 1; min-width: 100px; }
+  .save-search label { flex-basis: 100%; }
+  .subscription-controls { gap: 10px; }
+  .subscription-controls > label { flex-basis: 100%; }
+  .card-actions { flex-wrap: wrap; }
+}
